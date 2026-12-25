@@ -1,0 +1,53 @@
+import SwiftUI
+
+struct SettingsView: View {
+    let model: RestViewModel
+    let reminders: BreakReminders
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmClear = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("到点提醒", isOn: Binding(
+                        get: { reminders.enabled },
+                        set: { value in Task { await reminders.setEnabled(value) } }
+                    ))
+                    .disabled(reminders.requesting)
+                } footer: {
+                    Text(reminders.notice ?? "开启后，锁屏时仅提醒「休息时间到了」。不播放声音，不展示留言。")
+                }
+
+                Section {
+                    Toggle("根据以往反馈推荐", isOn: Binding(
+                        get: { model.personalized },
+                        set: model.setPersonalization
+                    ))
+                    if model.personalized {
+                        Button("清空历史（\(model.historyCount) 条）", role: .destructive) {
+                            confirmClear = true
+                        }
+                        .disabled(model.historyCount == 0)
+                    }
+                } footer: {
+                    Text("仅点选时，参考同场景、状态和计划时长下最近三条反馈。历史只记条件、方案、是否延长和反馈，不含留言。关闭即清空。")
+                }
+
+                Section("本机使用") {
+                    Text("当前版本不发送网络请求。有文字时优先原位静休，逐字保留你的留言。")
+                    Text("选择「接着学」或「今天先到这」会清除本次留言。未做选择时，最后一段休息结束 24 小时后失效。")
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .confirmationDialog("清空已保存的反馈？", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("清空历史", role: .destructive, action: model.clearHistory)
+                Button("取消", role: .cancel) {}
+            }
+        }
+    }
+}

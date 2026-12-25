@@ -6,6 +6,17 @@ Desktop.ini
 *.tmp
 *.log
 
+# Per-user Xcode settings and local build products
+xcuserdata/
+*.xcuserstate
+DerivedData/
+*.xcresult/
+*.xcarchive/
+*.ipa
+/app/build/
+.build/
+.swiftpm/
+
 # Local configuration and credentials
 .env
 .env.*

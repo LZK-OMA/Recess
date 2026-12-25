@@ -1,0 +1,440 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXContainerItemProxy section */
+		BECC00000000000000000025 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BECC00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BECC00000000000000000010;
+			remoteInfo = Recess;
+		};
+		BECC00000000000000000035 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BECC00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BECC00000000000000000010;
+			remoteInfo = Recess;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		BECC00000000000000000011 /* Recess.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Recess.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BECC00000000000000000021 /* RecessTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RecessTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BECC00000000000000000031 /* RecessUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RecessUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		BECC00000000000000000012 /* Recess */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Recess;
+			sourceTree = "<group>";
+		};
+		BECC00000000000000000022 /* RecessTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = RecessTests;
+			sourceTree = "<group>";
+		};
+		BECC00000000000000000032 /* RecessUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = RecessUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		BECC00000000000000000013 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BECC00000000000000000023 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BECC00000000000000000033 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		BECC00000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				BECC00000000000000000012 /* Recess */,
+				BECC00000000000000000022 /* RecessTests */,
+				BECC00000000000000000032 /* RecessUITests */,
+				BECC00000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		BECC00000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				BECC00000000000000000011 /* Recess.app */,
+				BECC00000000000000000021 /* RecessTests.xctest */,
+				BECC00000000000000000031 /* RecessUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		BECC00000000000000000010 /* Recess */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BECC00000000000000000017 /* Build configuration list for PBXNativeTarget "Recess" */;
+			buildPhases = (
+				BECC00000000000000000014 /* Sources */,
+				BECC00000000000000000013 /* Frameworks */,
+				BECC00000000000000000015 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				BECC00000000000000000012 /* Recess */,
+			);
+			name = Recess;
+			packageProductDependencies = (
+			);
+			productName = Recess;
+			productReference = BECC00000000000000000011 /* Recess.app */;
+			productType = "com.apple.product-type.application";
+		};
+		BECC00000000000000000020 /* RecessTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BECC00000000000000000027 /* Build configuration list for PBXNativeTarget "RecessTests" */;
+			buildPhases = (
+				BECC00000000000000000024 /* Sources */,
+				BECC00000000000000000023 /* Frameworks */,
+				BECC0000000000000000002A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BECC00000000000000000026 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BECC00000000000000000022 /* RecessTests */,
+			);
+			name = RecessTests;
+			packageProductDependencies = (
+			);
+			productName = RecessTests;
+			productReference = BECC00000000000000000021 /* RecessTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		BECC00000000000000000030 /* RecessUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BECC00000000000000000037 /* Build configuration list for PBXNativeTarget "RecessUITests" */;
+			buildPhases = (
+				BECC00000000000000000034 /* Sources */,
+				BECC00000000000000000033 /* Frameworks */,
+				BECC0000000000000000003A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BECC00000000000000000036 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BECC00000000000000000032 /* RecessUITests */,
+			);
+			name = RecessUITests;
+			packageProductDependencies = (
+			);
+			productName = RecessUITests;
+			productReference = BECC00000000000000000031 /* RecessUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		BECC00000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					BECC00000000000000000010 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					BECC00000000000000000020 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = BECC00000000000000000010;
+					};
+					BECC00000000000000000030 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = BECC00000000000000000010;
+					};
+				};
+			};
+			buildConfigurationList = BECC00000000000000000007 /* Build configuration list for PBXProject "Recess" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = BECC00000000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = BECC00000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				BECC00000000000000000010 /* Recess */,
+				BECC00000000000000000020 /* RecessTests */,
+				BECC00000000000000000030 /* RecessUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		BECC00000000000000000015 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BECC0000000000000000002A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BECC0000000000000000003A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		BECC00000000000000000014 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BECC00000000000000000024 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BECC00000000000000000034 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		BECC00000000000000000026 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BECC00000000000000000010 /* Recess */;
+			targetProxy = BECC00000000000000000025 /* PBXContainerItemProxy */;
+		};
+		BECC00000000000000000036 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BECC00000000000000000010 /* Recess */;
+			targetProxy = BECC00000000000000000035 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		BECC00000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		BECC00000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		BECC00000000000000000018 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Recess;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Light;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.lzkoma.Recess;
+			};
+			name = Debug;
+		};
+		BECC00000000000000000019 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Recess;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Light;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.lzkoma.Recess;
+			};
+			name = Release;
+		};
+		BECC00000000000000000028 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lzkoma.RecessTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Recess.app/Recess";
+			};
+			name = Debug;
+		};
+		BECC00000000000000000029 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lzkoma.RecessTests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Recess.app/Recess";
+			};
+			name = Release;
+		};
+		BECC00000000000000000038 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lzkoma.RecessUITests;
+				TEST_TARGET_NAME = Recess;
+			};
+			name = Debug;
+		};
+		BECC00000000000000000039 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lzkoma.RecessUITests;
+				TEST_TARGET_NAME = Recess;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		BECC00000000000000000007 /* Build configuration list for PBXProject "Recess" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BECC00000000000000000008 /* Debug */,
+				BECC00000000000000000009 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BECC00000000000000000017 /* Build configuration list for PBXNativeTarget "Recess" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BECC00000000000000000018 /* Debug */,
+				BECC00000000000000000019 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BECC00000000000000000027 /* Build configuration list for PBXNativeTarget "RecessTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BECC00000000000000000028 /* Debug */,
+				BECC00000000000000000029 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BECC00000000000000000037 /* Build configuration list for PBXNativeTarget "RecessUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BECC00000000000000000038 /* Debug */,
+				BECC00000000000000000039 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = BECC00000000000000000001 /* Project object */;
+}
