@@ -9,9 +9,10 @@ struct ResultView: View {
         RestPage {
             Text("休息结束了").font(RecessStyle.title).accessibilityAddTraits(.isHeader)
                 .padding(.top, 26)
-            if session.note.isEmpty {
+            if session.note.isEmpty || session.card?.isEmpty == true {
                 Text("现在想接着学吗？").font(.title2.weight(.medium)).padding(.vertical, 16)
-            } else {
+            }
+            if !session.note.isEmpty {
                 NoteCard(model: model, text: session.note)
             }
 

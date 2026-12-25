@@ -31,6 +31,9 @@ struct RestDraft: Equatable {
     var wantsWalk = false
     var note = ""
     var wantsGuide = false
+    // Distinguish an explicit restriction from the same safe initial default.
+    var movementChosen = false
+    var soundChosen = false
 
     var hasNote: Bool {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

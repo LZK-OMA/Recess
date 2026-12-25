@@ -19,6 +19,9 @@ struct HomeView: View {
             }
 
             Text("想歇几分钟？").font(RecessStyle.title).accessibilityAddTraits(.isHeader)
+            if let notice = model.previewNotice {
+                Text(notice).font(.subheadline).foregroundStyle(RecessStyle.muted)
+            }
             HStack(spacing: 8) {
                 ForEach(RestDraft.durations, id: \.self) { minutes in
                     Choice(title: "\(minutes) 分钟", selected: model.draft.minutes == minutes, large: true) {
@@ -41,6 +44,10 @@ struct HomeView: View {
             }
 
             noteField
+            if model.previewMode != .off {
+                Label("开发预览 · \(model.previewMode.rawValue)，未联网", systemImage: "testtube.2")
+                    .font(.footnote).foregroundStyle(RecessStyle.muted)
+            }
         } actions: {
             ActionButton(title: "帮我选个方式", action: model.suggest)
                 .disabled(model.draft.minutes == nil)
@@ -87,8 +94,8 @@ struct HomeView: View {
                     .frame(minHeight: 44)
             }
             Menu {
-                Button("静音") { model.draft.wantsGuide = false }
-                Button("听引导（需耳机）") { model.draft.wantsGuide = true }
+                Button("静音") { setGuide(false) }
+                Button("听引导（需耳机）") { setGuide(true) }
                     .disabled(!guideAvailable)
                 if !guideAvailable {
                     Text("选 3 或 5 分钟且未填写留言时可用")
@@ -113,6 +120,12 @@ struct HomeView: View {
     private func setMovement(leave: Bool, walk: Bool) {
         model.draft.canLeave = leave
         model.draft.wantsWalk = walk
+        model.draft.movementChosen = true
+    }
+
+    private func setGuide(_ enabled: Bool) {
+        model.draft.wantsGuide = enabled
+        model.draft.soundChosen = true
     }
 
     private var noteField: some View {

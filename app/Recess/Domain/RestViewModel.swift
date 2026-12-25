@@ -8,28 +8,57 @@ final class RestViewModel {
 
     private let store: RestStore
     private let now: () -> Date
+    private let assistant: any RestAssistant
+    private let timeout: Duration
     private var archive = RestArchive()
     private var excludedView = false
+    private var preview: CheckedSuggestion?
+    private var draftCard: ReturnCard?
+    private var hasManualCard = false
+    private var pendingID: UUID?
+    @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
 
     private(set) var page = Page.home
     private(set) var plan = RestPlan.quiet
-    var draft = RestDraft()
+    var draft = RestDraft() {
+        didSet {
+            guard draft != oldValue else { return }
+            cancelRequest()
+            preview = nil
+            previewNotice = nil
+            if oldValue.note != draft.note {
+                draftCard = nil
+                hasManualCard = false
+            }
+        }
+    }
+    var previewMode = PreviewMode.off
+    private(set) var previewNotice: String?
     var errorMessage: String?
 
+    var preparing: Bool { pendingID != nil }
+    var isPreview: Bool { preview != nil }
+    var differences: [String] { preview?.differences ?? [] }
+    var conditions: RestDraft { preview?.conditions ?? draft }
+    var returnCard: ReturnCard? { session == nil ? draftCard : session?.card }
     var session: RestSession? { archive.session }
     var reminderDate: Date? { page == .resting ? session?.endAt : nil }
     var personalized: Bool { archive.history != nil }
     var historyCount: Int { archive.history?.count ?? 0 }
-    var matchesHistory: Bool { archive.history?.preferred(for: draft) == plan }
+    var matchesHistory: Bool { archive.history?.preferred(for: conditions) == plan }
     var canSwap: Bool { options.count > 1 }
 
     private var options: [RestPlan] {
-        draft.offers.filter { !excludedView || $0 != .view }
+        conditions.offers.filter { !excludedView || $0 != .view }
     }
 
-    init(store: RestStore, now: @escaping () -> Date = Date.init) {
+    init(store: RestStore, now: @escaping () -> Date = Date.init,
+         assistant: any RestAssistant = PreviewAssistant(), timeout: Duration = .seconds(3)) {
         self.store = store
         self.now = now
+        self.assistant = assistant
+        self.timeout = timeout
         do {
             archive = try store.read()
             refresh()
@@ -42,17 +71,120 @@ final class RestViewModel {
     }
 
     func suggest() {
-        guard page == .home, let first = options.first else { return }
-        if let preferred = archive.history?.preferred(for: draft), options.contains(preferred) {
-            plan = preferred
-        } else {
-            plan = first
-        }
+        guard page == .home, !options.isEmpty else { return }
+        selectPlan()
         page = .confirm
+        if draft.hasNote && previewMode != .off {
+            analyze(AssistanceRequest(draft: draft))
+        }
+    }
+
+    private func selectPlan() {
+        if let preferred = archive.history?.preferred(for: conditions), options.contains(preferred) {
+            plan = preferred
+        } else if let first = preview?.first, options.contains(first) {
+            plan = first
+        } else {
+            plan = options.first ?? .quiet
+        }
+    }
+
+    func correct(_ input: String) {
+        let correction = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard page == .confirm, isPreview, !correction.isEmpty, !preparing else { return }
+        var current = conditions
+        current.note = draft.note
+        analyze(AssistanceRequest(draft: current, correction: correction))
+    }
+
+    private func analyze(_ request: AssistanceRequest) {
+        cancelRequest()
+        let id = UUID()
+        let mode = previewMode
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        pendingID = id
+        previewNotice = nil
+        // Independent deadline: even a provider that ignores cancellation cannot
+        // delay the local fallback, or publish a late result after this ID expires.
+        watchdog = Task { @MainActor [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            self?.fallback(id: id, notice: "等待超时，已切回本地方案。")
+        }
+        work = Task { @MainActor [weak self, assistant] in
+            do {
+                let checked = try await assistant.checkedSuggestion(request, mode: mode)
+                guard let self, pendingID == id, page == .confirm else { return }
+                guard ContinuousClock.now < deadline else {
+                    fallback(id: id, notice: "等待超时，已切回本地方案。")
+                    return
+                }
+                guard let checked else {
+                    fallback(id: id, notice: "未能核实整理结果，已切回本地方案。")
+                    return
+                }
+                cancelRequest()
+                // Keep corrections even if the note is deleted or the user returns
+                // to the controls. Do not copy the note-free working draft as-is.
+                if request.correction != nil {
+                    var updated = checked.conditions
+                    updated.note = draft.note
+                    draft = updated
+                }
+                preview = checked
+                if !hasManualCard { draftCard = checked.card }
+                selectPlan()
+            } catch CorrectionIssue.unsupportedDuration {
+                guard let self, pendingID == id else { return }
+                changeConditions()
+                draft.minutes = nil
+                previewNotice = "更正的时长不在可选范围内，请重新选择 1、3 或 5 分钟。"
+            } catch CorrectionIssue.noChanges {
+                guard let self, pendingID == id else { return }
+                cancelRequest()
+                previewNotice = "没识别到新的条件，已保留原方案。也可以点「修改条件」手动调整。"
+            } catch {
+                self?.fallback(id: id, notice: "整理未完成，已切回本地方案。")
+            }
+        }
+    }
+
+    func keepOriginal() {
+        guard page == .confirm else { return }
+        cancelRequest()
+        if let minutes = preview?.conditions.minutes, minutes != draft.minutes {
+            draft.minutes = minutes
+        }
+        preview = nil
+        if !hasManualCard { draftCard = nil }
+        previewNotice = nil
+        selectPlan()
+    }
+
+    private func fallback(id: UUID, notice: String) {
+        guard pendingID == id else { return }
+        keepOriginal()
+        previewNotice = notice
+    }
+
+    private func cancelRequest() {
+        pendingID = nil
+        watchdog?.cancel()
+        watchdog = nil
+        work?.cancel()
+        work = nil
     }
 
     func changeConditions() {
         guard page == .confirm else { return }
+        cancelRequest()
+        if var updated = preview?.conditions {
+            updated.note = draft.note
+            draft = updated
+        }
+        preview = nil
+        previewNotice = nil
+        if !hasManualCard { draftCard = nil }
         page = .home
     }
 
@@ -70,10 +202,13 @@ final class RestViewModel {
 
     func start(timerOnly: Bool = false) {
         guard page == .confirm || (page == .home && timerOnly),
-              session == nil,
-              let active = RestSession(draft: draft, plan: timerOnly ? .timer : plan, now: now()) else {
+              session == nil else { return }
+        if preparing { keepOriginal() }
+        guard var active = RestSession(draft: conditions, plan: timerOnly ? .timer : plan, now: now()) else {
             return
         }
+        active.note = draft.hasNote ? draft.note : ""
+        active.card = draft.hasNote ? draftCard : nil
         var next = archive
         next.session = active
         guard save(next) else { return }
@@ -122,6 +257,21 @@ final class RestViewModel {
             guard session != nil else { return }
             var next = archive
             next.session?.note = note
+            next.session?.card = nil
+            save(next)
+        }
+    }
+
+    func editCard(_ card: ReturnCard) {
+        if page == .confirm && draft.hasNote {
+            cancelRequest()
+            hasManualCard = true
+            draftCard = card.isEmpty ? nil : card
+        } else if page == .result {
+            refresh()
+            guard page == .result, session?.note.isEmpty == false else { return }
+            var next = archive
+            next.session?.card = card.isEmpty ? nil : card
             save(next)
         }
     }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
-    let model: RestViewModel
+    @Bindable var model: RestViewModel
     let reminders: BreakReminders
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
@@ -31,11 +31,26 @@ struct SettingsView: View {
                         .disabled(model.historyCount == 0)
                     }
                 } footer: {
-                    Text("仅点选时，参考同场景、状态和计划时长下最近三条反馈。历史只记条件、方案、是否延长和反馈，不含留言。关闭即清空。")
+                    Text("参考同场景、状态和计划时长下最近三条反馈。历史只记条件、方案、是否延长和反馈，不含留言。关闭即清空。")
                 }
 
+                #if DEBUG
+                Section {
+                    Picker("留言整理", selection: $model.previewMode) {
+                        ForEach(PreviewMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.preview")
+                } header: {
+                    Text("开发预览")
+                } footer: {
+                    Text("用本机规则模拟整理、改口和异常处理，不调用 AI。重启后恢复「仅保留原话」。")
+                }
+                #endif
+
                 Section("本机使用") {
-                    Text("当前版本不发送网络请求。有文字时优先原位静休，逐字保留你的留言。")
+                    Text("当前版本不发送网络请求。默认逐字保留留言，可在确认页或结束页手动整理。")
                     Text("选择「接着学」或「今天先到这」会清除本次留言。未做选择时，最后一段休息结束 24 小时后失效。")
                 }
             }

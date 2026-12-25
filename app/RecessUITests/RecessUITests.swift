@@ -29,6 +29,28 @@ final class RecessUITests: XCTestCase {
     }
 
     @MainActor
+    func testManualReturnCardShowsNextActionAndPreservesOriginalNote() {
+        let app = launchClean()
+        prepareSampleG(in: app)
+        tap("card.edit", in: app)
+        let nextAction = "核对第二列"
+        // A vertically expanding SwiftUI TextField may expose a text view in XCTest.
+        let field = app.descendants(matching: .any).matching(identifier: "card.nextAction").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(nextAction)
+        tap("card.save", in: app)
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+
+        tap("confirm.start", in: app)
+        tap("resting.finish", in: app)
+        XCTAssertTrue(app.buttons["result.resume"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[nextAction].waitForExistence(timeout: 5))
+        tap("note.original", in: app)
+        XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testTimerOnlySkipsConfirmationAndLeavesNoTask() {
         let app = launchClean()
         tap("home.minutes.1", in: app)
@@ -78,6 +100,11 @@ private extension RecessUITests {
     }
 
     func startSampleG(in app: XCUIApplication) {
+        prepareSampleG(in: app)
+        tap("confirm.start", in: app)
+    }
+
+    func prepareSampleG(in app: XCUIApplication) {
         tap("home.minutes.1", in: app)
         tap("home.scene", in: app)
         tap("图书馆", in: app)
@@ -90,7 +117,6 @@ private extension RecessUITests {
         }
         tap("home.suggest", in: app)
         XCTAssertTrue(app.staticTexts["本地方案，保留原话"].waitForExistence(timeout: 6))
-        tap("confirm.start", in: app)
     }
 
     func tap(_ identifier: String, in app: XCUIApplication,

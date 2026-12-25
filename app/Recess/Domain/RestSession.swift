@@ -10,6 +10,7 @@ struct RestSession: Codable, Equatable {
     let scene: RestScene?
     let need: RestNeed?
     var note: String
+    var card: ReturnCard?
     var feedback: Energy?
     private(set) var endAt: Date
     private(set) var extensionMinutes = 0
