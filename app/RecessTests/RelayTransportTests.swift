@@ -1,0 +1,164 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import XCTest
+@testable import Recess
+
+/// Exercise the wire format without creating a URLSession or requiring an API key.
+final class RelayTransportTests: XCTestCase {
+    private let note = "  还没看第 12 页，回来先看插图。\n"
+    private let fields: [String: Any] = [
+        "plans": ["quiet", "view"], "progress": "还没看第 12 页", "nextAction": "先看插图",
+        "need": "tired", "movement": "stay", "wantsGuide": false, "minutes": 3,
+        "reasonQuote": "电脑没人看"
+    ]
+
+    private func payload(_ request: URLRequest) throws -> [String: Any] {
+        let data = try XCTUnwrap(request.httpBody)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func response(_ status: Int = 200, mime: String = "application/json; charset=utf-8") -> HTTPURLResponse {
+        HTTPURLResponse(url: URL(string: "http://127.0.0.1:18787/v1/rest")!, statusCode: status,
+                        httpVersion: "HTTP/1.1", headerFields: ["Content-Type": mime])!
+    }
+
+    func testUnspecifiedOptionsSendOnlyFourFieldsWithoutCredentials() throws {
+        let draft = RestDraft(minutes: 1, note: note)
+        let request = try DeepSeekAssistant.makeRequest(AssistanceRequest(draft: draft))
+        #if RECESS_FIXTURE
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:18787/v1/rest")
+        #else
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:8787/v1/rest")
+        #endif
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.timeoutInterval, 3)
+        XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+        for header in ["Authorization", "Cookie", "Proxy-Authorization", "X-API-Key"] {
+            XCTAssertNil(request.value(forHTTPHeaderField: header))
+        }
+        let body = try payload(request)
+        XCTAssertEqual(Set(body.keys), ["note", "minutes", "movement", "sound"])
+        XCTAssertEqual(body["note"] as? String, note)
+        XCTAssertEqual(body["minutes"] as? Int, 1)
+        XCTAssertEqual(body["movement"] as? String, "unspecified")
+        XCTAssertEqual(body["sound"] as? String, "unspecified")
+    }
+
+    func testCorrectionAndExplicitSettingsUseOnlyTheWireVocabulary() throws {
+        var draft = RestDraft(minutes: 5, scene: .library, need: .stiff, note: note,
+                              movementChosen: true, soundChosen: true)
+        let correction = "只剩一分钟，也不能出去了。"
+        let request = AssistanceRequest(draft: draft, correction: correction)
+        var body = try payload(DeepSeekAssistant.makeRequest(request))
+        XCTAssertEqual(Set(body.keys), ["note", "minutes", "movement", "sound", "scene", "need", "correction"])
+        XCTAssertEqual(body["note"] as? String, note)
+        XCTAssertEqual(body["minutes"] as? Int, 5)
+        XCTAssertEqual(body["scene"] as? String, "library")
+        XCTAssertEqual(body["need"] as? String, "stiff")
+        XCTAssertEqual(body["movement"] as? String, "stay")
+        XCTAssertEqual(body["sound"] as? String, "silent")
+        XCTAssertEqual(body["correction"] as? String, correction)
+        draft.canLeave = true
+        body = try payload(DeepSeekAssistant.makeRequest(AssistanceRequest(draft: draft)))
+        XCTAssertEqual(body["movement"] as? String, "canLeave")
+        draft.wantsWalk = true
+        draft.wantsGuide = true
+        body = try payload(DeepSeekAssistant.makeRequest(AssistanceRequest(draft: draft)))
+        XCTAssertEqual(body["movement"] as? String, "walk")
+        XCTAssertEqual(body["sound"] as? String, "guide")
+    }
+
+    func testRejectsUnsupportedTimeAndBlankTextBeforeTransmission() {
+        for minutes in [nil, 0, 2, 4, 6] as [Int?] {
+            let request = AssistanceRequest(draft: RestDraft(minutes: minutes, note: note))
+            XCTAssertThrowsError(try DeepSeekAssistant.makeRequest(request))
+        }
+        let blank = RestDraft(minutes: 1, note: " \n\t")
+        XCTAssertThrowsError(try DeepSeekAssistant.makeRequest(AssistanceRequest(draft: blank)))
+        let draft = RestDraft(minutes: 3, note: note)
+        XCTAssertThrowsError(try DeepSeekAssistant.makeRequest(AssistanceRequest(draft: draft, correction: "\n ")))
+    }
+
+    func testLimitCountsEncodedBytesIncludingJSONOverhead() throws {
+        func request(_ note: String) throws -> URLRequest {
+            try DeepSeekAssistant.makeRequest(AssistanceRequest(draft: RestDraft(minutes: 3, note: note)))
+        }
+        let overhead = try XCTUnwrap(request("a").httpBody).count - 1
+        let exactly = String(repeating: "a", count: 8192 - overhead)
+        XCTAssertEqual(try request(exactly).httpBody?.count, 8192)
+        XCTAssertThrowsError(try request(exactly + "a"))
+        XCTAssertThrowsError(try request(String(repeating: "字", count: 3000)))
+    }
+
+    func testDecodesStructuredCardAndExplicitEmptyCard() throws {
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        let result = try DeepSeekAssistant.decode(data, response: response())
+        XCTAssertEqual(result.plans, [.quiet, .view])
+        XCTAssertEqual(result.card, ReturnCard(progress: "还没看第 12 页", nextAction: "先看插图"))
+        XCTAssertEqual(result.need, .tired)
+        XCTAssertEqual(result.movement, .stay)
+        XCTAssertEqual(result.wantsGuide, false)
+        XCTAssertEqual(result.minutes, 3)
+        XCTAssertEqual(result.reasonQuote, "电脑没人看")
+
+        var empty = fields
+        for name in fields.keys where name != "plans" { empty[name] = NSNull() }
+        let onlyConditions = try DeepSeekAssistant.decode(JSONSerialization.data(withJSONObject: empty),
+                                                           response: response())
+        XCTAssertEqual(onlyConditions.card, ReturnCard())
+        XCTAssertNil(onlyConditions.wantsGuide)
+        XCTAssertNil(onlyConditions.reasonQuote)
+    }
+
+    func testHTTPErrorAndTimeoutCannotMasqueradeAsAValidResponse() throws {
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        for status in [201, 302, 400, 403, 429, 502] {
+            XCTAssertThrowsError(try DeepSeekAssistant.decode(data, response: response(status))) { error in
+                guard case DeepSeekAssistant.Failure.unavailable = error else {
+                    return XCTFail("Unexpected HTTP error for \(status)")
+                }
+            }
+        }
+        XCTAssertThrowsError(try DeepSeekAssistant.decode(data, response: response(504))) { error in
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+    }
+
+    func testRejectsMalformedOversizedOrMislabeledResponses() throws {
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        XCTAssertThrowsError(try DeepSeekAssistant.decode(data, response: response(mime: "text/plain")))
+        XCTAssertThrowsError(try DeepSeekAssistant.decode(Data("{".utf8), response: response()))
+        XCTAssertThrowsError(try DeepSeekAssistant.decode(Data("[]".utf8), response: response()))
+        var padded = data
+        padded.append(Data(repeating: 32, count: 65_537 - data.count))
+        XCTAssertThrowsError(try DeepSeekAssistant.decode(padded, response: response()))
+    }
+
+    func testRejectsUnknownFieldsMissingKeysInvalidPlansAndWrongTypes() throws {
+        let changes: [String: Any] = [
+            "history": ["quiet"], "plans": ["walk", "imaginary"], "movement": "canLeave",
+            "need": "other", "minutes": 1.5, "wantsGuide": "true", "progress": "  ",
+            "nextAction": 42, "reasonQuote": "\n"
+        ]
+        var malformed = changes.map { key, value -> [String: Any] in
+            var object = fields
+            object[key] = value
+            return object
+        }
+        malformed.append(fields.filter { $0.key != "reasonQuote" })
+        for plans in [[], ["timer"], ["quiet", "quiet"]] {
+            var object = fields
+            object["plans"] = plans
+            malformed.append(object)
+        }
+        for object in malformed {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            XCTAssertThrowsError(try DeepSeekAssistant.decode(data, response: response()))
+        }
+    }
+}

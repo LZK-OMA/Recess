@@ -42,17 +42,20 @@ private struct ParsedNote {
     let signals: BreakSignals
     let card: ReturnCard?
 
-    init(_ text: String) {
-        let clauses = text.components(separatedBy: CharacterSet(charactersIn: "，,。；;！!\n"))
+    static func clauses(in text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: "，,。；;！!\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+
+    init(_ text: String) {
         let leads = ["休息结束后", "休息完", "回来之后", "回来后", "回来", "接下来", "下一步"]
         var conditions: [String] = []
         var progress: String?
         var nextAction: String?
         var uncertain = false
 
-        for clause in clauses {
+        for clause in Self.clauses(in: text) {
             if let lead = leads.first(where: { clause.hasPrefix($0) }) {
                 let action = String(clause.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
                 if action.isEmpty || nextAction != nil { uncertain = true }
@@ -78,6 +81,50 @@ private struct ParsedNote {
                       "返回了", "查过", "检查过", "核对过", "整理完")
             || text.matches(#"(还没有?|尚未|未)(看|写|改|读|检查|做|完成|运行|核对|提交|查)"#)
             || text.matches(#"(有|共|剩|返回)\s*[0-9一二三四五六七八九十]+\s*(条|行|页|题|个|章)"#)
+    }
+}
+
+extension PreviewAssistant {
+    /// Known clauses constrain the role of each excerpt. For unfamiliar wording
+    /// a model may classify whole clauses, never substrings that lose "还没", a
+    /// page number or the end of a sentence. Ambiguous cases keep the original.
+    static func verifies(_ card: ReturnCard, in note: String, known: ReturnCard?) -> Bool {
+        if let known, card == known { return true }
+        guard !card.isEmpty, card.progress != card.nextAction else { return false }
+        var progress = card.progress
+        var next = card.nextAction
+        for clause in ParsedNote.clauses(in: note) {
+            if let recognized = ParsedNote(clause).card {
+                if let fact = recognized.progress {
+                    guard progress == fact else { return false }
+                    progress = nil
+                }
+                if let action = recognized.nextAction {
+                    guard next == action || next == clause else { return false }
+                    next = nil
+                }
+                continue
+            }
+            if clause == progress || clause == next {
+                guard !clause.mentions("？", "?", "吗", "能不能", "可不可以") else { return false }
+                if clause == progress {
+                    guard !clause.mentions("回来", "打算", "准备", "接下来", "下一步") else { return false }
+                    progress = nil
+                } else {
+                    next = nil
+                }
+            }
+        }
+        return progress == nil && next == nil
+    }
+
+    static func verifiedReason(_ quote: String?, for request: AssistanceRequest, card: ReturnCard) -> String? {
+        guard let quote, !quote.isEmpty, quote.count <= 80, quote != card.progress,
+              !quote.mentions("？", "?", "吗"),
+              card.nextAction.map({ !quote.contains($0) }) ?? true,
+              ParsedNote.clauses(in: request.correction ?? request.draft.note).contains(quote)
+        else { return nil }
+        return quote
     }
 }
 

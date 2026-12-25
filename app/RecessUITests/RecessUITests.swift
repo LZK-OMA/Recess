@@ -3,6 +3,23 @@ import XCTest
 final class RecessUITests: XCTestCase {
     private let note = "别开声音。回来核对表格第二列。"
 
+    #if targetEnvironment(simulator)
+    @MainActor
+    func testDecliningDeepSeekPreservesOriginalAndAllowsOfflineStart() {
+        let app = launchClean()
+        enterSampleG(in: app)
+        tap("home.deepseek", in: app)
+        XCTAssertTrue(app.buttons["consent.send"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
+        tap("consent.local", in: app)
+        XCTAssertTrue(app.staticTexts["本地方案，保留原话"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["consent.send"].waitForNonExistence(timeout: 5))
+        tap("confirm.start", in: app)
+        tap("resting.finish", in: app)
+        XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
+    }
+    #endif
+
     @MainActor
     func testOfflineNoteSurvivesExtensionAndClearsAfterResume() {
         let app = launchClean()
@@ -105,6 +122,12 @@ private extension RecessUITests {
     }
 
     func prepareSampleG(in app: XCUIApplication) {
+        enterSampleG(in: app)
+        tap("home.suggest", in: app)
+        XCTAssertTrue(app.staticTexts["本地方案，保留原话"].waitForExistence(timeout: 6))
+    }
+
+    func enterSampleG(in app: XCUIApplication) {
         tap("home.minutes.1", in: app)
         tap("home.scene", in: app)
         tap("图书馆", in: app)
@@ -115,8 +138,6 @@ private extension RecessUITests {
         if app.buttons["完成"].waitForExistence(timeout: 2) {
             tap("完成", in: app)
         }
-        tap("home.suggest", in: app)
-        XCTAssertTrue(app.staticTexts["本地方案，保留原话"].waitForExistence(timeout: 6))
     }
 
     func tap(_ identifier: String, in app: XCUIApplication,

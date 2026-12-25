@@ -71,6 +71,12 @@ private struct RestFlow: View {
         .foregroundStyle(RecessStyle.ink)
         .tint(RecessStyle.green)
         .overlay { if !ready || phase != .active { RecessStyle.paper.ignoresSafeArea() } }
+        .sheet(item: Binding(
+            get: { model.consent },
+            set: { if $0 == nil && model.consent != nil { model.dismissConsent() } }
+        )) { consent in
+            DeepSeekConsentView(consent: consent, model: model)
+        }
         .onChange(of: phase, initial: true) { _, phase in
             if phase == .active {
                 model.refresh()

@@ -82,5 +82,8 @@ struct RestPage<Content: View, Actions: View>: View {
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
         }
+        // Clip the viewport, not the scrolling content. The outer reader stays
+        // inside the safe area even when ScrollView extends under the status bar.
+        .clipped()
     }
 }

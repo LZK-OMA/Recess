@@ -31,9 +31,10 @@ struct AssistanceReply: Equatable {
     var movement: MovementIntent?
     var wantsGuide: Bool?
     var minutes: Int?
+    var reasonQuote: String?
 }
 
-enum MovementIntent: Equatable { case stay, walk }
+enum MovementIntent: String, Decodable { case stay, walk }
 
 protocol RestAssistant {
     func analyze(_ request: AssistanceRequest) async throws -> AssistanceReply
@@ -46,11 +47,19 @@ enum CorrectionIssue: Error {
 
 extension RestAssistant {
     /// Parsing and validation both run away from the main actor.
-    func checkedSuggestion(_ request: AssistanceRequest, mode: PreviewMode) async throws -> CheckedSuggestion? {
+    func checkedSuggestion(_ request: AssistanceRequest, mode: PreviewMode,
+                           online: Bool = false) async throws -> CheckedSuggestion? {
         if mode == .slow { try await Task.sleep(for: .seconds(5)) }
         var reply = try await analyze(request)
         if mode == .invalid { reply.plans = [] }
         if request.correction != nil {
+            if online {
+                // A provider cannot ignore a new restriction or make up a change.
+                let changes = PreviewAssistant().interpret(request)
+                guard changes.minutes == reply.minutes, changes.movement == reply.movement,
+                      changes.wantsGuide == reply.wantsGuide, changes.need == reply.need
+                else { return nil }
+            }
             if let minutes = reply.minutes, !RestDraft.durations.contains(minutes) {
                 throw CorrectionIssue.unsupportedDuration
             }
@@ -58,7 +67,7 @@ extension RestAssistant {
                 throw CorrectionIssue.noChanges
             }
         }
-        return CheckedSuggestion(request: request, reply: reply)
+        return CheckedSuggestion(request: request, reply: reply, online: online)
     }
 }
 
@@ -77,16 +86,22 @@ struct CheckedSuggestion {
     let first: RestPlan
     let card: ReturnCard?
     let differences: [String]
+    let reasonQuote: String?
+    let online: Bool
 
-    init?(request: AssistanceRequest, reply: AssistanceReply) {
+    init?(request: AssistanceRequest, reply: AssistanceReply, online: Bool = false) {
         guard !reply.plans.isEmpty, !reply.plans.contains(.timer),
               let duration = request.draft.minutes, RestDraft.durations.contains(duration)
         else { return nil }
 
-        // This first adapter is extractive. Never let a provider add an answer,
-        // silently drop a negation, infer permission, or invent an empty task.
         let evidence = PreviewAssistant().interpret(request)
-        guard reply.card == evidence.card, reply.card != nil else { return nil }
+        guard let card = reply.card else { return nil }
+        if online {
+            guard PreviewAssistant.verifies(card, in: request.draft.note, known: evidence.card)
+            else { return nil }
+        } else if card != evidence.card { return nil }
+        self.online = online
+        reasonQuote = online ? PreviewAssistant.verifiedReason(reply.reasonQuote, for: request, card: card) : nil
         let isCorrection = request.correction != nil
         var selected = request.draft
         var differences = [String]()
@@ -100,7 +115,9 @@ struct CheckedSuggestion {
             }
         }
         if let need = reply.need {
-            guard evidence.need == need else { return nil }
+            guard evidence.need == need ||
+                    (online && !isCorrection && evidence.need == nil && reasonQuote != nil)
+            else { return nil }
             if selected.need == nil || isCorrection {
                 selected.need = need
             } else if selected.need != need {
@@ -146,7 +163,7 @@ struct CheckedSuggestion {
             return nil
         }
         conditions = selected
-        card = reply.card
+        self.card = card
         self.differences = differences
     }
 }

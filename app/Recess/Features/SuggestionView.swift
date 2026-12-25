@@ -21,7 +21,7 @@ struct SuggestionView: View {
                 Label("修改条件", systemImage: "chevron.left").frame(minHeight: 44)
             }
             .accessibilityIdentifier("confirm.change")
-            if let minutes = model.conditions.minutes {
+            if !model.preparing, let minutes = model.conditions.minutes {
                 Text("\(minutes) 分钟 · \(model.plan == .walk ? "离座" : "不离座") · \(model.plan == .guide ? "耳机有声" : "静音")")
                     .font(.headline)
                     .foregroundStyle(RecessStyle.green)
@@ -30,7 +30,8 @@ struct SuggestionView: View {
             }
 
             if model.preparing {
-                ProgressView("正在本机模拟整理…").accessibilityIdentifier("confirm.waiting")
+                ProgressView(model.usingDeepSeek ? "正在等待 DeepSeek 整理…" : "正在本机模拟整理…")
+                    .accessibilityIdentifier("confirm.waiting")
                 Button("跳过整理，保留原话", action: model.keepOriginal)
                     .frame(minHeight: 44)
             } else {
@@ -56,12 +57,15 @@ struct SuggestionView: View {
             }
             .accessibilityIdentifier("confirm.timer")
         }
+        .onChange(of: model.preparing) { _, preparing in
+            if preparing { correction = "" }
+        }
     }
 
     private var recommendation: some View {
         VStack(alignment: .leading, spacing: 14) {
             if model.isPreview {
-                Text("本机规则模拟 · 未调用 AI")
+                Text(model.usingDeepSeek ? "DeepSeek 整理 · 请核对" : "本机规则模拟 · 未调用 AI")
                     .font(.subheadline).foregroundStyle(RecessStyle.muted)
             }
             ForEach(model.differences, id: \.self) { text in
@@ -69,6 +73,9 @@ struct SuggestionView: View {
             }
             Text(model.plan.title)
                 .font(RecessStyle.title).accessibilityAddTraits(.isHeader)
+            if !model.matchesHistory, let quote = model.reasonQuote {
+                Text("你提到「\(quote)」").foregroundStyle(RecessStyle.muted)
+            }
             Text(reason).font(.title3).lineSpacing(5)
             if model.canSwap {
                 Button(action: model.swap) {
@@ -95,7 +102,7 @@ struct SuggestionView: View {
                 .onSubmit(submitCorrection)
                 .accessibilityIdentifier("confirm.correction")
             HStack {
-                Button("更新建议", action: submitCorrection)
+                Button(model.usingDeepSeek ? "核对后发送" : "更新建议", action: submitCorrection)
                     .disabled(correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("confirm.update")
                 Spacer()
@@ -108,6 +115,6 @@ struct SuggestionView: View {
     private func submitCorrection() {
         editingCorrection = false
         model.correct(correction)
-        correction = ""
+        if model.consent == nil { correction = "" }
     }
 }

@@ -50,8 +50,11 @@ struct SettingsView: View {
                 #endif
 
                 Section("本机使用") {
-                    Text("当前版本不发送网络请求。默认逐字保留留言，可在确认页或结束页手动整理。")
-                    Text("选择「接着学」或「今天先到这」会清除本次留言。未做选择时，最后一段休息结束 24 小时后失效。")
+                    Text("默认逐字保留留言，可在确认页或结束页手动整理。")
+                    #if targetEnvironment(simulator)
+                    Text("仅在选择「用 DeepSeek 整理」并逐次确认后，才会通过 Mac 本地代理发送本次内容。历史反馈和手改卡片不发送。")
+                    #endif
+                    Text("选择「接着学」或「今天先到这」会清除本机的本次留言。未做选择时，最后一段休息结束 24 小时后失效。")
                 }
             }
             .navigationTitle("设置")

@@ -22,7 +22,10 @@ struct HomeView: View {
             if let notice = model.previewNotice {
                 Text(notice).font(.subheadline).foregroundStyle(RecessStyle.muted)
             }
-            HStack(spacing: 8) {
+            let durationLayout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 8))
+            durationLayout {
                 ForEach(RestDraft.durations, id: \.self) { minutes in
                     Choice(title: "\(minutes) 分钟", selected: model.draft.minutes == minutes, large: true) {
                         model.draft.minutes = minutes
@@ -44,6 +47,16 @@ struct HomeView: View {
             }
 
             noteField
+            #if targetEnvironment(simulator)
+            if model.previewMode == .off && model.draft.hasNote {
+                ActionButton(title: "用 DeepSeek 整理", symbol: "sparkles", primary: false) {
+                    editing = false
+                    model.requestDeepSeek()
+                }
+                .disabled(model.draft.minutes == nil)
+                .accessibilityIdentifier("home.deepseek")
+            }
+            #endif
             if model.previewMode != .off {
                 Label("开发预览 · \(model.previewMode.rawValue)，未联网", systemImage: "testtube.2")
                     .font(.footnote).foregroundStyle(RecessStyle.muted)
@@ -157,8 +170,17 @@ struct HomeView: View {
                 }
                 .accessibilityLabel("本次留言")
                 .accessibilityIdentifier("home.note")
-            Label("仅保存在本机，结束本次后清除", systemImage: "lock")
+            Label(notePrivacy, systemImage: "lock")
                 .font(.footnote).foregroundStyle(RecessStyle.muted)
         }
+    }
+
+    private var notePrivacy: String {
+        #if targetEnvironment(simulator)
+        if model.previewMode == .off {
+            return "默认在本机处理。使用 DeepSeek 时，每次发送前都需确认。"
+        }
+        #endif
+        return "仅保存在本机，结束本次后清除"
     }
 }

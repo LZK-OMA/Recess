@@ -1,0 +1,78 @@
+import SwiftUI
+
+/// Show the exact request snapshot associated with this one-time decision.
+struct DeepSeekConsentView: View {
+    let consent: DeepSeekConsent
+    let model: RestViewModel
+    @Environment(\.scenePhase) private var phase
+
+    private var draft: RestDraft { consent.request.draft }
+
+    private var movement: String {
+        guard draft.movementChosen || draft.canLeave else { return "未指定" }
+        guard draft.canLeave else { return "不离座" }
+        return draft.wantsWalk ? "想走走" : "可离座"
+    }
+
+    private var sound: String {
+        guard draft.soundChosen || draft.wantsGuide else { return "未指定" }
+        return draft.wantsGuide ? "听引导" : "静音"
+    }
+
+    var body: some View {
+        NavigationStack {
+            RestPage {
+                Text("确认后，以下内容将通过 Mac 本地代理发送给 DeepSeek，用于推荐休息方式和整理返回卡。请先移除姓名、学号等隐私信息。")
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    message("原话", draft.note)
+                    if let correction = consent.request.correction {
+                        message("本次改口", correction)
+                    }
+                    Divider()
+                    LabeledContent("时长", value: draft.minutes.map { "\($0) 分钟" } ?? "未指定")
+                    LabeledContent("场景", value: draft.scene?.title ?? "未指定")
+                    LabeledContent("状态", value: draft.need?.title ?? "未指定")
+                    LabeledContent("离座", value: movement)
+                    LabeledContent("声音", value: sound)
+                }
+                .padding(16)
+                .background(RecessStyle.sage.opacity(0.65), in: .rect(cornerRadius: 18))
+
+                Text("不会发送本机反馈或手动整理的返回卡。清除本机留言不会删除已经发送的数据，服务方的保留方式取决于其政策。")
+                    .font(.subheadline)
+                    .foregroundStyle(RecessStyle.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
+                ActionButton(title: "仅本次发送", symbol: "paperplane") {
+                    model.sendOnce(consent.id)
+                }
+                .accessibilityIdentifier("consent.send")
+                ActionButton(title: "仅在本机使用", primary: false) {
+                    model.stayLocal(consent.id)
+                }
+                .accessibilityIdentifier("consent.local")
+            }
+            .navigationTitle("发送给 DeepSeek？")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: model.dismissConsent)
+                }
+            }
+        }
+        .foregroundStyle(RecessStyle.ink)
+        .tint(RecessStyle.green)
+        .overlay { if phase != .active { RecessStyle.paper.ignoresSafeArea() } }
+    }
+
+    private func message(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.semibold))
+            Text(verbatim: text)
+                .fixedSize(horizontal: false, vertical: true)
+                .privacySensitive()
+        }
+    }
+}
