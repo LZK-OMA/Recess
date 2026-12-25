@@ -22,7 +22,7 @@ struct DeepSeekConsentView: View {
     var body: some View {
         NavigationStack {
             RestPage {
-                Text("确认后，以下内容将通过 Mac 本地代理发送给 DeepSeek，用于推荐休息方式和整理返回卡。请先移除姓名、学号等隐私信息。")
+                Text("Mac 代理默认通过同济大学人工智能服务平台调用 DeepSeek，也可手动配置为直连官方。请先在 Mac 终端核对接收平台，移除姓名、学号等隐私信息。")
                     .fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -54,7 +54,7 @@ struct DeepSeekConsentView: View {
                 }
                 .accessibilityIdentifier("consent.local")
             }
-            .navigationTitle("发送给 DeepSeek？")
+            .navigationTitle("用 DeepSeek 整理？")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

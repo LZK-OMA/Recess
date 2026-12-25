@@ -233,7 +233,7 @@ final class RestViewModel {
             } catch is URLError {
                 self?.fallback(id: id, notice: "未连上整理服务，请检查 Mac 上的本地代理。")
             } catch DeepSeekAssistant.Failure.unavailable {
-                self?.fallback(id: id, notice: "整理服务暂不可用，请检查代理和 DeepSeek 配置。")
+                self?.fallback(id: id, notice: "整理未完成，请在 Mac 代理终端查看失败原因。")
             } catch {
                 self?.fallback(id: id, notice: "整理未完成，已切回本地方案。")
             }

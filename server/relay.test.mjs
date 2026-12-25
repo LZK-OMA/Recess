@@ -17,9 +17,9 @@ const completion = (value, reason = 'stop') => Response.json({
 });
 
 // Only a real loopback connection is exercised. Every upstream is injected.
-async function setup(t, fetchImpl, timeoutMs) {
+async function setup(t, fetchImpl, { providerName, timeoutMs, onFailure } = {}) {
   assert.equal(typeof fetchImpl, 'function');
-  const server = createRelay({ apiKey: 'fixture-only', fetchImpl, timeoutMs });
+  const server = createRelay({ apiKey: 'fixture-only', fetchImpl, providerName, timeoutMs, onFailure });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -31,39 +31,81 @@ const post = (url, data = input, options = {}) => fetch(url, {
   headers: { 'Content-Type': 'application/json; charset=utf-8' }, ...options
 });
 
-test('missing key prevents relay creation', () => {
+test('missing keys and unlisted provider names prevent relay creation', () => {
+  const fetchImpl = async () => assert.fail('Invalid configuration must not call a provider');
   for (const apiKey of [undefined, '', '   ']) {
-    assert.throws(() => createRelay({ apiKey }), /DEEPSEEK_API_KEY/);
+    assert.throws(() => createRelay({ apiKey, fetchImpl }), /TONGJI_API_KEY/);
+    assert.throws(() => createRelay({ apiKey, fetchImpl, providerName: 'deepseek' }), /DEEPSEEK_API_KEY/);
+  }
+  for (const providerName of ['custom', 'https://example.invalid', '__proto__']) {
+    assert.throws(() => createRelay({ apiKey: 'fixture-only', fetchImpl, providerName }));
   }
 });
 
-test('fixed non-streaming JSON model contract and no history across requests', async t => {
-  const calls = [];
-  const url = await setup(t, async (endpoint, options) => {
-    calls.push({ endpoint, ...options });
-    return completion(reply);
+for (const [providerName, endpoint, model] of [
+  [undefined, 'https://agi.tongji.edu.cn/v1/chat/completions', 'DeepSeek-V4.1-Flash'],
+  ['deepseek', 'https://api.deepseek.com/chat/completions', 'deepseek-flash']
+]) {
+  test(model + ' uses only its own wire options with no history', async t => {
+    const calls = [];
+    const url = await setup(t, async (target, options) => {
+      calls.push({ target, ...options });
+      return completion(reply);
+    }, { providerName });
+    const updated = { ...input, scene: 'study', need: 'stiff', correction: '现在只剩 1 分钟' };
+    for (const data of [input, updated]) {
+      const response = await post(url, data);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await response.json(), reply);
+      const call = calls.at(-1);
+      assert.equal(String(call.target), endpoint);
+      assert.equal(call.redirect, 'error');
+      assert.equal(call.method, 'POST');
+      const headers = new Headers(call.headers);
+      assert.equal(headers.get('Authorization'), 'Bearer fixture-only');
+      assert.equal(headers.get('Content-Type'), 'application/json');
+      const body = JSON.parse(call.body);
+      assert.equal(body.model, model);
+      assert.equal(body.stream, false);
+      assert.ok(!call.body.includes('fixture-only'));
+      if (providerName === 'deepseek') {
+        assert.deepEqual(body.thinking, { type: 'disabled' });
+        assert.deepEqual(body.response_format, { type: 'json_object' });
+        assert.ok(!Object.hasOwn(body, 'reasoning_effort'));
+      } else {
+        assert.equal(body.reasoning_effort, 'none');
+        assert.ok(!Object.hasOwn(body, 'thinking'));
+        assert.ok(!Object.hasOwn(body, 'response_format'));
+      }
+      assert.deepEqual(body.messages.map(m => m.role), ['system', 'user']);
+      assert.match(body.messages[0].content, /JSON/i);
+      assert.deepEqual(JSON.parse(body.messages[1].content), data);
+    }
+    assert.equal(calls.length, 2);
   });
-  const updated = { ...input, scene: 'study', need: 'stiff', correction: '现在只剩 1 分钟' };
-  for (const data of [input, updated]) {
-    const response = await post(url, data);
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await response.json(), reply);
-    const call = calls.at(-1);
-    assert.equal(call.endpoint, 'https://api.deepseek.com/chat/completions');
-    assert.equal(call.redirect, 'error');
-    assert.equal(call.method, 'POST');
-    assert.equal(call.headers.Authorization, 'Bearer fixture-only');
-    const body = JSON.parse(call.body);
-    assert.equal(body.model, 'deepseek-flash');
-    assert.deepEqual(body.thinking, { type: 'disabled' });
-    assert.deepEqual(body.response_format, { type: 'json_object' });
-    assert.equal(body.stream, false);
-    assert.deepEqual(body.messages.map(m => m.role), ['system', 'user']);
-    assert.match(body.messages[0].content, /JSON/);
-    assert.deepEqual(JSON.parse(body.messages[1].content), data);
-  }
-});
+
+  test(model + ' rejects access errors without retry, failover or disclosing input', async t => {
+    const calls = [];
+    const diagnostics = [];
+    let status;
+    const url = await setup(t, async target => {
+      calls.push(String(target));
+      return new Response('private-provider-body', { status });
+    }, { providerName, onFailure: message => diagnostics.push(message) });
+    for (status of [401, 403]) {
+      const response = await post(url);
+      assert.equal(response.status, 502);
+      assert.deepEqual(await response.json(), { error: 'upstream_failed' });
+      assert.deepEqual(calls.splice(0), [endpoint]);
+      assert.equal(diagnostics.length, 1);
+      const message = diagnostics.pop();
+      assert.match(message, new RegExp(String(status)));
+      assert.match(message, /\p{Script=Han}/u);
+      assert.doesNotMatch(message, /fixture-only|private-provider-body|插图|第 12 页/);
+    }
+  });
+}
 
 test('a correction can supply the reason but cannot substitute a learning task', async t => {
   const correction = '只有一分钟，不能出去了';
@@ -80,6 +122,7 @@ test('rejects unexpected fields, unsupported conditions and malformed input befo
   const url = await setup(t, async () => { calls++; });
   for (const invalid of [
     { history: [] }, { expected: {} }, { note: ' \n' }, { note: '\ud800' }, { minutes: 2 },
+    { providerName: 'deepseek' }, { baseURL: 'https://example.invalid' }, { apiKey: 'fixture-only' },
     { minutes: '3' }, { scene: null }, { need: '' }, { movement: 'leave' }, { sound: true },
     { correction: ' ' }, { correction: [] }
   ]) {
@@ -132,18 +175,22 @@ test('rejects non-extractive text, missing keys, invalid enums and provider meta
 
 test('provider failures, truncated output and oversized responses never return raw data', async t => {
   const failures = [
-    () => { throw new Error('private provider message'); },
+    () => { throw new Error('private provider message fixture-only'); },
     () => new Response('private provider message', { status: 401 }),
-    () => new Response('not json'),
+    () => new Response('private provider message instead of JSON'),
     () => new Response('x'.repeat(70_000)),
     () => completion(reply, 'length'),
     () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: '  ' } }] })
   ];
-  const url = await setup(t, async () => failures.shift()());
-  while (failures.length) {
+  const diagnostics = [];
+  let fail;
+  const url = await setup(t, async () => fail(), { onFailure: message => diagnostics.push(message) });
+  for (fail of failures) {
     const response = await post(url);
     assert.equal(response.status, 502);
     assert.deepEqual(await response.json(), { error: 'upstream_failed' });
+    assert.equal(diagnostics.length, 1);
+    assert.doesNotMatch(diagnostics.pop(), /fixture-only|private provider message|插图|第 12 页/);
   }
 });
 
@@ -153,7 +200,7 @@ test('upstream deadline aborts the provider and returns a safe timeout', async t
     signal = options.signal;
     await once(signal, 'abort');
     signal.throwIfAborted();
-  }, 30);
+  }, { timeoutMs: 30 });
   const response = await post(url);
   assert.equal(response.status, 504);
   assert.equal(signal.aborted, true);

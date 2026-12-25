@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { instruction, validInput, validReply } from './contract.mjs';
+import { providerFor, ProviderError, readJSON, statusError, TooLarge, validateKey } from './provider.mjs';
 
-const endpoint = 'https://api.deepseek.com/chat/completions';
 const requestLimit = 8192;
 const responseLimit = 65536;
 
@@ -16,30 +16,18 @@ function send(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-class TooLarge extends Error {}
-
-async function readJSON(stream, limit) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    size += chunk.byteLength;
-    if (size > limit) throw new TooLarge();
-    chunks.push(chunk);
-  }
-  const bytes = Buffer.concat(chunks, size);
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-}
-
-async function complete(input, apiKey, fetchImpl, signal) {
-  const response = await fetchImpl(endpoint, {
+async function complete(input, provider, apiKey, fetchImpl, signal) {
+  const options = provider.name === 'tongji'
+    ? { reasoning_effort: 'none' }
+    : { thinking: { type: 'disabled' }, response_format: { type: 'json_object' } };
+  const response = await fetchImpl(provider.baseURL + '/chat/completions', {
     method: 'POST',
     redirect: 'error',
     signal,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
     body: JSON.stringify({
-      model: 'deepseek-flash',
-      thinking: { type: 'disabled' },
-      response_format: { type: 'json_object' },
+      model: provider.model,
+      ...options,
       stream: false,
       max_tokens: 512,
       messages: [
@@ -50,17 +38,25 @@ async function complete(input, apiKey, fetchImpl, signal) {
   });
   if (!response.ok) {
     await response.body?.cancel();
-    return null;
+    throw statusError(response.status);
   }
-  const envelope = await readJSON(response.body, responseLimit);
-  const choice = envelope.choices?.[0];
-  if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') return null;
-  const reply = JSON.parse(choice.message.content);
-  return validReply(reply, input) ? reply : null;
+  try {
+    const envelope = await readJSON(response.body, responseLimit);
+    const choice = envelope.choices?.[0];
+    if (choice?.finish_reason === 'stop' && typeof choice.message?.content === 'string') {
+      const reply = JSON.parse(choice.message.content);
+      if (validReply(reply, input)) return reply;
+    }
+  } catch {
+    // Do not pass parsing errors containing model text to the terminal.
+  }
+  throw new ProviderError('收到回复，但模型输出不完整或未通过 JSON 与原文校验。');
 }
 
-export function createRelay({ apiKey, fetchImpl = fetch, timeoutMs = 2800 }) {
-  if (!apiKey?.trim()) throw new Error('缺少 DEEPSEEK_API_KEY');
+export function createRelay({ apiKey, providerName = 'tongji', fetchImpl = fetch,
+                              timeoutMs = 2800, onFailure = () => {} }) {
+  const provider = providerFor(providerName);
+  validateKey(provider, apiKey);
   const server = createServer({
     headersTimeout: 3000, requestTimeout: 5000, connectionsCheckingInterval: 1000
   }, async (req, res) => {
@@ -92,13 +88,17 @@ export function createRelay({ apiKey, fetchImpl = fetch, timeoutMs = 2800 }) {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([client.signal, deadline]);
     try {
-      const reply = await complete(input, apiKey, fetchImpl, signal);
+      const reply = await complete(input, provider, apiKey, fetchImpl, signal);
       signal.throwIfAborted();
-      if (reply) return send(res, 200, reply);
-    } catch {
+      return send(res, 200, reply);
+    } catch (error) {
       // Never log or forward a provider exception, the request body or a key.
       if (client.signal.aborted) return;
-      if (deadline.aborted) return send(res, 504, { error: 'timeout' });
+      if (deadline.aborted) {
+        onFailure('等待模型回复超时，已取消本次请求。');
+        return send(res, 504, { error: 'timeout' });
+      }
+      onFailure(error instanceof ProviderError ? error.message : '无法连接模型服务，请检查网络和平台状态。');
     }
     send(res, 502, { error: 'upstream_failed' });
   });

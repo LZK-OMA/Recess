@@ -42,7 +42,7 @@ xcodebuild -project app/Recess.xcodeproj -scheme Recess \
 
 ## 在模拟器上试用 DeepSeek
 
-仅真实请求需要密钥。在 Mac 仓库根目录运行 `bash server/start.sh`，使用 Node.js 22+。按提示在终端隐藏输入密钥后保持窗口打开。不要把密钥放进聊天、Xcode 或仓库。
+代理默认使用[同济大学人工智能服务平台](https://agi.tongji.edu.cn/)的 DeepSeek 模型。安装 Node.js 22+ 后，在 Mac 仓库根目录运行 `bash server/start.sh --check`。确认终端显示 `agi.tongji.edu.cn` 后再隐藏输入同济 Key。通过模型列表检查后保持窗口打开。不要把密钥放进聊天、Xcode 或仓库。直连官方必须单独选择，并使用官方平台的 Key。
 
 在 iPhone 16 Pro 模拟器中选择时长并写留言，轻点「用 DeepSeek 整理」，核对内容后选择「仅本次发送」。每次改口都要重新确认。原来的「帮我选个方式」和「只计时」不会发起请求。真机仍可用离线流程。详见[联调说明和无密钥测试](docs/DEEPSEEK.md)。
 
