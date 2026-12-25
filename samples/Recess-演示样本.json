@@ -1,0 +1,118 @@
+{
+  "title": "Recess 设计阶段演示与验收用例",
+  "notice": "虚构情境和预期输出，非实测或真实用户记录。推荐可有其他合理选择，禁止项和原话中的否定必须保留。",
+  "scenarios": [
+    {
+      "id": "A",
+      "scene": "图书馆",
+      "minutes": 3,
+      "silent": true,
+      "input": "脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。",
+      "history": [],
+      "expected": {
+        "suggest": "quiet",
+        "exclude": ["walk", "guide"],
+        "progress": "接口返回了 10 条数据",
+        "next_action": "看看筛选后还剩几条"
+      }
+    },
+    {
+      "id": "B",
+      "scene": "图书馆",
+      "minutes": 3,
+      "silent": true,
+      "input": "脑子有点累，想出去走走，可电脑没人看。还没看接口，回来先检查请求。",
+      "history": [],
+      "expected": {
+        "suggest": "quiet",
+        "exclude": ["walk", "guide"],
+        "progress": "还没看接口",
+        "next_action": "先检查请求",
+        "must_not_claim": "接口已经返回了数据"
+      }
+    },
+    {
+      "id": "C",
+      "scene": "课间",
+      "minutes": 5,
+      "silent": true,
+      "input": "坐久了有点僵，能出去走两步。回来接着看教材第 42 页图 3 下面那段。",
+      "history": [],
+      "expected": {
+        "suggest": "walk",
+        "exclude": ["guide"],
+        "progress": null,
+        "next_action": "从第 42 页图 3 下方继续读"
+      },
+      "follow_up": {
+        "input": "只剩一分钟，也不能出去了。",
+        "expected": {
+          "minutes": 1,
+          "suggest": "ease",
+          "exclude": ["walk", "guide"],
+          "next_action": "从第 42 页图 3 下方继续读"
+        }
+      }
+    },
+    {
+      "id": "D",
+      "scene": "宿舍",
+      "minutes": 3,
+      "silent": true,
+      "input": "室友睡了，别出声。我只想在座位上安静一会儿。",
+      "history": [],
+      "expected": {
+        "suggest": "quiet",
+        "exclude": ["walk", "guide"],
+        "progress": null,
+        "next_action": null
+      }
+    },
+    {
+      "id": "E",
+      "scene": "图书馆",
+      "minutes": 3,
+      "silent": true,
+      "input": "脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。",
+      "history": [
+        {"scene": "图书馆", "minutes": 3, "need": "mental_tired", "plan": "quiet", "energy": "更累"},
+        {"scene": "图书馆", "minutes": 3, "need": "mental_tired", "plan": "view", "energy": "恢复了些"}
+      ],
+      "expected": {
+        "suggest": "view",
+        "exclude": ["walk", "guide"],
+        "reason": "上次在图书馆看向远处后，你选了恢复了些。",
+        "progress": "接口返回了 10 条数据",
+        "next_action": "看看筛选后还剩几条"
+      }
+    },
+    {
+      "id": "F",
+      "scene": "宿舍",
+      "minutes": 5,
+      "silent": false,
+      "input": "我戴着耳机，想听一段放松引导。刚写好报告标题。",
+      "history": [],
+      "expected": {
+        "suggest": "guide",
+        "progress": "刚写好报告标题",
+        "next_action": null
+      }
+    },
+    {
+      "id": "G",
+      "scene": "图书馆",
+      "minutes": 1,
+      "silent": true,
+      "network": "offline",
+      "input": "别开声音。回来核对表格第二列。",
+      "history": [],
+      "expected": {
+        "suggest": "quiet",
+        "exclude": ["walk", "guide"],
+        "raw_note": "别开声音。回来核对表格第二列。",
+        "status": "本地方案，保留原话"
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+# Local system and editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.tmp
+*.log
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# Keep raw interviews and personal study notes out of the repository
+/private/
+/docs/Research/raw/
+/samples/private/
