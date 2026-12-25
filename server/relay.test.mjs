@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { test } from 'node:test';
+import { instruction, validInput, validReply } from './contract.mjs';
 import { createRelay } from './relay.mjs';
 
 const input = {
@@ -117,6 +118,39 @@ test('a correction can supply the reason but cannot substitute a learning task',
   assert.equal((await post(url, data)).status, 502);
 });
 
+test('prompt demonstrates the eight fields with evidence independent of selected options', () => {
+  const example = JSON.parse(instruction.match(/^输入示例 (.+)$/mu)[1]);
+  const output = JSON.parse(instruction.match(/^输出示例 (.+)$/mu)[1]);
+  assert.equal(validInput(example), true);
+  assert.equal(validReply(output, example), true);
+  assert.equal(output.minutes, null);
+  assert.ok(output.progress.includes('还没'));
+  assert.match(instruction, /，,。；;！!/u);
+  assert.match(instruction, /问号/u);
+  assert.match(instruction, /换行/u);
+});
+
+test('the relay preserves empty cards, echoed minutes and punctuation for Swift validation', async t => {
+  const diagnostics = [];
+  let candidate;
+  let calls = 0;
+  const url = await setup(t, async () => {
+    calls++;
+    return completion(candidate);
+  }, { onFailure: message => diagnostics.push(message) });
+  for (const [note, result] of [
+    ['要不要歇一会儿？', { ...reply, progress: null, nextAction: null }],
+    [input.note, { ...reply, minutes: input.minutes, progress: '还没看第 12 页，', nextAction: '先看插图。' }]
+  ]) {
+    candidate = result;
+    const response = await post(url, { ...input, note });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), result);
+  }
+  assert.equal(calls, 2);
+  assert.deepEqual(diagnostics, []);
+});
+
 test('rejects unexpected fields, unsupported conditions and malformed input before fetch', async t => {
   let calls = 0;
   const url = await setup(t, async () => { calls++; });
@@ -194,17 +228,57 @@ test('provider failures, truncated output and oversized responses never return r
   }
 });
 
+test('validation reports a fixed terminal code, never raw content, and never re-sends', async t => {
+  const diagnostics = [];
+  const sensitive = 'private-model-output fixture-only ' + input.note;
+  let calls = 0;
+  let fixture;
+  const url = await setup(t, async () => {
+    calls++;
+    return fixture;
+  }, { onFailure: message => diagnostics.push(message) });
+  const cases = [
+    ['response_size', new Response(sensitive + 'x'.repeat(65_536))],
+    ['envelope_json', new Response(sensitive)],
+    ['envelope', Response.json({ choices: [], detail: sensitive })],
+    ['truncated', completion(reply, 'length')],
+    ['incomplete', completion(reply, sensitive)],
+    ['content_json', Response.json({ choices: [{ finish_reason: 'stop', message: { content: sensitive } }] })],
+    ['schema', completion({ ...reply, [sensitive]: null })],
+    ['schema', completion({ ...reply, progress: undefined })],
+    ['plans', completion({ ...reply, plans: [sensitive] })],
+    ['conditions', completion({ ...reply, movement: sensitive })],
+    ['progress_excerpt', completion({ ...reply, progress: sensitive })],
+    ['next_action_excerpt', completion({ ...reply, nextAction: sensitive })],
+    ['reason_excerpt', completion({ ...reply, reasonQuote: sensitive })]
+  ];
+  for (const [code, mock] of cases) {
+    fixture = mock;
+    const response = await post(url);
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: 'upstream_failed' });
+    assert.equal(diagnostics.length, 1);
+    const diagnostic = diagnostics.pop();
+    assert.ok(diagnostic.startsWith('[relay.' + code + '] '), diagnostic);
+    assert.doesNotMatch(diagnostic, /private-model-output|fixture-only|插图|第 12 页/);
+  }
+  assert.equal(calls, cases.length);
+});
+
 test('upstream deadline aborts the provider and returns a safe timeout', async t => {
   let signal;
+  const diagnostics = [];
   const url = await setup(t, async (_, options) => {
     signal = options.signal;
     await once(signal, 'abort');
     signal.throwIfAborted();
-  }, { timeoutMs: 30 });
+  }, { timeoutMs: 30, onFailure: message => diagnostics.push(message) });
   const response = await post(url);
   assert.equal(response.status, 504);
   assert.equal(signal.aborted, true);
   assert.deepEqual(await response.json(), { error: 'timeout' });
+  assert.equal(diagnostics.length, 1);
+  assert.match(diagnostics[0], /^\[relay\.upstream_timeout\] .*超时/u);
 });
 
 test('closing the client cancels the provider before the deadline', { timeout: 2000 }, async t => {

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { instruction, validInput, validReply } from './contract.mjs';
+import { instruction, replyIssue, validInput } from './contract.mjs';
 import { providerFor, ProviderError, readJSON, statusError, TooLarge, validateKey } from './provider.mjs';
 
 const requestLimit = 8192;
@@ -14,6 +14,10 @@ function send(res, status, value) {
     'Connection': 'close'
   });
   res.end(JSON.stringify(value));
+}
+
+function rejected(code) {
+  return new ProviderError('[relay.' + code + '] 模型回复未通过代理校验。');
 }
 
 async function complete(input, provider, apiKey, fetchImpl, signal) {
@@ -40,17 +44,28 @@ async function complete(input, provider, apiKey, fetchImpl, signal) {
     await response.body?.cancel();
     throw statusError(response.status);
   }
+  // Both JSON layers may contain private content, including in parser errors.
+  let envelope;
   try {
-    const envelope = await readJSON(response.body, responseLimit);
-    const choice = envelope.choices?.[0];
-    if (choice?.finish_reason === 'stop' && typeof choice.message?.content === 'string') {
-      const reply = JSON.parse(choice.message.content);
-      if (validReply(reply, input)) return reply;
-    }
-  } catch {
-    // Do not pass parsing errors containing model text to the terminal.
+    envelope = await readJSON(response.body, responseLimit);
+  } catch (error) {
+    throw rejected(error instanceof TooLarge ? 'response_size' : 'envelope_json');
   }
-  throw new ProviderError('收到回复，但模型输出不完整或未通过 JSON 与原文校验。');
+  const choice = envelope?.choices?.[0];
+  if (typeof choice?.finish_reason !== 'string') throw rejected('envelope');
+  if (choice.finish_reason === 'length') throw rejected('truncated');
+  if (choice.finish_reason !== 'stop') throw rejected('incomplete');
+  if (typeof choice.message?.content !== 'string') throw rejected('envelope');
+
+  let reply;
+  try {
+    reply = JSON.parse(choice.message.content);
+  } catch {
+    throw rejected('content_json');
+  }
+  const issue = replyIssue(reply, input);
+  if (issue) throw rejected(issue);
+  return reply;
 }
 
 export function createRelay({ apiKey, providerName = 'tongji', fetchImpl = fetch,
@@ -95,7 +110,7 @@ export function createRelay({ apiKey, providerName = 'tongji', fetchImpl = fetch
       // Never log or forward a provider exception, the request body or a key.
       if (client.signal.aborted) return;
       if (deadline.aborted) {
-        onFailure('等待模型回复超时，已取消本次请求。');
+        onFailure('[relay.upstream_timeout] 等待模型回复超时，已取消本次请求。');
         return send(res, 504, { error: 'timeout' });
       }
       onFailure(error instanceof ProviderError ? error.message : '无法连接模型服务，请检查网络和平台状态。');

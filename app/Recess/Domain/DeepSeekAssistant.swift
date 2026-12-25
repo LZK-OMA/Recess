@@ -12,7 +12,7 @@ struct DeepSeekConsent: Identifiable {
 /// Only the explicit wire fields go to the simulator's companion process.
 /// Never encode RestArchive, RestSession or a manually edited return card here.
 struct DeepSeekAssistant: RestAssistant {
-    enum Failure: Error { case invalidInput, tooLong, invalidReply, unavailable }
+    enum Failure: Error { case invalidInput, tooLong, invalidReply, unavailable, relayTimeout }
 
     private struct Payload: Encodable {
         let note: String
@@ -82,7 +82,7 @@ struct DeepSeekAssistant: RestAssistant {
 
     static func decode(_ data: Data, response: URLResponse) throws -> AssistanceReply {
         guard let http = response as? HTTPURLResponse else { throw Failure.invalidReply }
-        if http.statusCode == 504 { throw URLError(.timedOut) }
+        if http.statusCode == 504 { throw Failure.relayTimeout }
         guard http.statusCode == 200 else { throw Failure.unavailable }
         let expected: Set<String> = ["plans", "progress", "nextAction", "need", "movement",
                                      "wantsGuide", "minutes", "reasonQuote"]

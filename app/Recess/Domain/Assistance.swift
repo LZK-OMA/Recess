@@ -45,29 +45,22 @@ enum CorrectionIssue: Error {
     case noChanges
 }
 
+/// These are the only validation details allowed in Debug diagnostics.
+/// Never attach the draft, a model value or a decoding error to a code.
+enum SuggestionRejection: String, Error {
+    case invalidPlans, noFeasiblePlan
+    case missingCard, emptyCard, progressMismatch, actionMismatch
+    case durationMismatch, needMismatch, movementMismatch, soundMismatch
+}
+
 extension RestAssistant {
     /// Parsing and validation both run away from the main actor.
     func checkedSuggestion(_ request: AssistanceRequest, mode: PreviewMode,
-                           online: Bool = false) async throws -> CheckedSuggestion? {
+                           online: Bool = false) async throws -> CheckedSuggestion {
         if mode == .slow { try await Task.sleep(for: .seconds(5)) }
         var reply = try await analyze(request)
         if mode == .invalid { reply.plans = [] }
-        if request.correction != nil {
-            if online {
-                // A provider cannot ignore a new restriction or make up a change.
-                let changes = PreviewAssistant().interpret(request)
-                guard changes.minutes == reply.minutes, changes.movement == reply.movement,
-                      changes.wantsGuide == reply.wantsGuide, changes.need == reply.need
-                else { return nil }
-            }
-            if let minutes = reply.minutes, !RestDraft.durations.contains(minutes) {
-                throw CorrectionIssue.unsupportedDuration
-            }
-            if reply.minutes == nil, reply.need == nil, reply.movement == nil, reply.wantsGuide == nil {
-                throw CorrectionIssue.noChanges
-            }
-        }
-        return CheckedSuggestion(request: request, reply: reply, online: online)
+        return try CheckedSuggestion(validating: request, reply: reply, online: online)
     }
 }
 
@@ -90,34 +83,58 @@ struct CheckedSuggestion {
     let online: Bool
 
     init?(request: AssistanceRequest, reply: AssistanceReply, online: Bool = false) {
-        guard !reply.plans.isEmpty, !reply.plans.contains(.timer),
-              let duration = request.draft.minutes, RestDraft.durations.contains(duration)
-        else { return nil }
+        try? self.init(validating: request, reply: reply, online: online)
+    }
+
+    init(validating request: AssistanceRequest, reply raw: AssistanceReply, online: Bool) throws {
+        var reply = raw
+        guard let duration = request.draft.minutes, RestDraft.durations.contains(duration)
+        else { throw SuggestionRejection.durationMismatch }
 
         let evidence = PreviewAssistant().interpret(request)
-        guard let card = reply.card else { return nil }
+        let isCorrection = request.correction != nil
         if online {
-            guard PreviewAssistant.verifies(card, in: request.draft.note, known: evidence.card)
-            else { return nil }
-        } else if card != evidence.card { return nil }
+            reply.removeEchoes(of: request, evidence: evidence)
+            if isCorrection {
+                guard reply.minutes == evidence.minutes else { throw SuggestionRejection.durationMismatch }
+                guard reply.movement == evidence.movement else { throw SuggestionRejection.movementMismatch }
+                guard reply.wantsGuide == evidence.wantsGuide else { throw SuggestionRejection.soundMismatch }
+                guard reply.need == evidence.need else { throw SuggestionRejection.needMismatch }
+            }
+        }
+        if isCorrection {
+            if let minutes = reply.minutes, !RestDraft.durations.contains(minutes) {
+                throw CorrectionIssue.unsupportedDuration
+            }
+            if reply.minutes == nil, reply.need == nil, reply.movement == nil, reply.wantsGuide == nil {
+                throw CorrectionIssue.noChanges
+            }
+        }
+
+        // An unsupported correction intentionally has no offers. Report its
+        // duration before checking the plan list so the user can reselect.
+        guard !reply.plans.isEmpty, !reply.plans.contains(.timer),
+              Set(reply.plans).count == reply.plans.count else { throw SuggestionRejection.invalidPlans }
+        guard var card = reply.card else { throw SuggestionRejection.missingCard }
+        if online {
+            card = try PreviewAssistant.verifiedCard(card, in: request.draft.note, known: evidence.card)
+        } else if card != evidence.card { throw SuggestionRejection.progressMismatch }
         self.online = online
         reasonQuote = online ? PreviewAssistant.verifiedReason(reply.reasonQuote, for: request, card: card) : nil
-        let isCorrection = request.correction != nil
         var selected = request.draft
         var differences = [String]()
-        if let minutes = reply.minutes {
-            guard evidence.minutes == minutes else { return nil }
+        if let minutes = reply.minutes ?? evidence.minutes {
+            guard evidence.minutes == minutes else { throw SuggestionRejection.durationMismatch }
             if isCorrection {
-                guard RestDraft.durations.contains(minutes) else { return nil }
                 selected.minutes = minutes
             } else if duration != minutes {
                 differences.append("原话提到 \(minutes) 分钟，保留手选的 \(duration) 分钟。")
             }
         }
-        if let need = reply.need {
+        if let need = reply.need ?? evidence.need {
             guard evidence.need == need ||
-                    (online && !isCorrection && evidence.need == nil && reasonQuote != nil)
-            else { return nil }
+                    (online && !isCorrection && evidence.need == nil && reasonQuote != nil && need != .stiff)
+            else { throw SuggestionRejection.needMismatch }
             if selected.need == nil || isCorrection {
                 selected.need = need
             } else if selected.need != need {
@@ -129,7 +146,7 @@ struct CheckedSuggestion {
             selected.canLeave = false
             selected.wantsWalk = false
         } else if reply.movement == .walk {
-            guard evidence.movement == .walk else { return nil }
+            guard evidence.movement == .walk else { throw SuggestionRejection.movementMismatch }
             if !selected.movementChosen || isCorrection {
                 selected.canLeave = true
                 selected.wantsWalk = true
@@ -141,7 +158,7 @@ struct CheckedSuggestion {
             if selected.wantsGuide && !isCorrection { differences.append("原话限制声音，这次保持静音。") }
             selected.wantsGuide = false
         } else if reply.wantsGuide == true {
-            guard evidence.wantsGuide == true else { return nil }
+            guard evidence.wantsGuide == true else { throw SuggestionRejection.soundMismatch }
             if !selected.soundChosen || isCorrection {
                 selected.wantsGuide = true
             } else if !selected.wantsGuide {
@@ -157,13 +174,29 @@ struct CheckedSuggestion {
         let offers = selected.offers
         if let supported = reply.plans.first(where: offers.contains) {
             first = supported
-        } else if !differences.isEmpty || evidence.movement == .stay || evidence.wantsGuide == false {
+        } else if !online && (!differences.isEmpty || evidence.movement == .stay || evidence.wantsGuide == false) {
             first = .quiet
         } else {
-            return nil
+            throw SuggestionRejection.noFeasiblePlan
         }
         conditions = selected
         self.card = card
         self.differences = differences
+    }
+}
+
+private extension AssistanceReply {
+    /// Ignore a repeated setting only if nothing in this turn changes it.
+    /// Never treat a copied setting as evidence for walking or audible guidance.
+    mutating func removeEchoes(of request: AssistanceRequest, evidence: AssistanceReply) {
+        let current = request.draft
+        let source = request.correction ?? current.note
+        if evidence.minutes == nil, minutes == current.minutes, !source.contains("分钟") {
+            minutes = nil
+        }
+        if evidence.need == nil, need == current.need { need = nil }
+        guard request.correction != nil else { return }
+        if evidence.movement == nil, movement == .stay, !current.canLeave { movement = nil }
+        if evidence.wantsGuide == nil, wantsGuide == false, !current.wantsGuide { wantsGuide = nil }
     }
 }

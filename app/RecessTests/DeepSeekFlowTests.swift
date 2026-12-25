@@ -25,6 +25,86 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testAcceptedEmptyCardKeepsTheQuestionAvailableThroughRest() async throws {
+        let provider = FixedResult(reply: AssistanceReply(plans: [.quiet], card: ReturnCard()))
+        let model = RestViewModel(store: store, cloud: provider)
+        let question = "结果到底有几条？"
+        model.draft = RestDraft(minutes: 3, note: question)
+        model.requestDeepSeek()
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await settle(model)
+        XCTAssertTrue(model.usingDeepSeek)
+        XCTAssertEqual(model.returnCard, ReturnCard())
+        XCTAssertNotNil(model.previewNotice)
+        #if DEBUG
+        XCTAssertEqual(model.lastReviewCode, "acceptedNoTask")
+        #endif
+        model.start()
+        model.finishEarly()
+        XCTAssertEqual(model.session?.note, question)
+        XCTAssertEqual(model.returnCard, ReturnCard())
+        model.editNote("")
+        XCTAssertNil(model.returnCard)
+        XCTAssertEqual(model.session?.note, "")
+    }
+
+    @MainActor
+    func testRejectedExcerptAndTimeoutOnlyLogFixedCodesAndRetainOriginal() async throws {
+        let note = "还没核对第 23 页。"
+        let cases: [(any RestAssistant, String)] = [
+            (FixedResult(reply: AssistanceReply(plans: [.quiet], card: ReturnCard(progress: "核对第 23 页。"))),
+             "rejected.progressMismatch"),
+            (FixedResult(error: DeepSeekAssistant.Failure.relayTimeout), "relayTimeout"),
+            (FixedResult(error: URLError(.timedOut)), "transportTimeout"),
+            (FixedResult(error: DeepSeekAssistant.Failure.unavailable), "relayFailure")
+        ]
+        for (provider, expected) in cases {
+            let model = RestViewModel(store: store, cloud: provider)
+            model.draft = RestDraft(minutes: 3, note: note)
+            model.requestDeepSeek()
+            model.sendOnce(try XCTUnwrap(model.consent?.id))
+            try await settle(model)
+            #if DEBUG
+            XCTAssertEqual(model.lastReviewCode, expected)
+            #endif
+            XCTAssertFalse(model.usingDeepSeek)
+            XCTAssertNotNil(model.previewNotice)
+            XCTAssertNil(model.returnCard)
+            XCTAssertEqual(model.draft.note, note)
+            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.file.path))
+        }
+    }
+
+    @MainActor
+    func testValidatedCardWithEchoStillUsesOnlyLocalMatchingHistory() async throws {
+        let provider = FixedResult(reply: AssistanceReply(
+            plans: [.quiet, .view], card: ReturnCard(progress: "接口有 10 条，", nextAction: "看看筛完剩几条。"),
+            movement: .stay, minutes: 3))
+        let model = RestViewModel(store: store, cloud: provider)
+        model.setPersonalization(true)
+        model.draft = RestDraft(minutes: 3, scene: .library, need: .tired)
+        model.suggest()
+        model.swap()
+        model.start()
+        model.finishEarly()
+        model.rate(.better)
+        model.leave()
+        let note = "脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。"
+        model.draft = RestDraft(minutes: 3, scene: .library, note: note)
+        model.requestDeepSeek()
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await settle(model)
+        XCTAssertTrue(model.usingDeepSeek)
+        XCTAssertEqual(model.plan, .view)
+        XCTAssertTrue(model.matchesHistory)
+        XCTAssertEqual(model.returnCard, ReturnCard(progress: "接口有 10 条", nextAction: "看看筛完剩几条"))
+        model.excludeDistantView()
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertFalse(model.canSwap)
+    }
+
+    @MainActor
     func testLocalDefaultDismissalRefusalAndTimerMakeNoCalls() async throws {
         let spy = RecordingCloud()
         let model = RestViewModel(store: store, cloud: spy)
@@ -178,6 +258,9 @@ final class DeepSeekFlowTests: XCTestCase {
             }
             await spy.finish()
             try await Task.sleep(for: .milliseconds(20))
+            #if DEBUG
+            XCTAssertEqual(model.lastReviewCode, action == "timeout" ? "clientDeadline" : nil)
+            #endif
             XCTAssertFalse(model.preparing)
             XCTAssertFalse(model.usingDeepSeek)
             XCTAssertNil(model.returnCard)
@@ -250,6 +333,15 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertNil(CheckedSuggestion(request: request, reply: reply, online: true))
         reply.card = ReturnCard(progress: "先检查请求", nextAction: "还没看接口")
         XCTAssertNil(CheckedSuggestion(request: request, reply: reply, online: true))
+    }
+}
+
+private struct FixedResult: RestAssistant {
+    private let result: Result<AssistanceReply, Error>
+    init(reply: AssistanceReply) { result = .success(reply) }
+    init(error: Error) { result = .failure(error) }
+    func analyze(_ request: AssistanceRequest) async throws -> AssistanceReply {
+        try result.get()
     }
 }
 

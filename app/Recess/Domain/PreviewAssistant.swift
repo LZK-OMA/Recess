@@ -42,25 +42,40 @@ private struct ParsedNote {
     let signals: BreakSignals
     let card: ReturnCard?
 
+    static let separators = CharacterSet(charactersIn: "，,。；;！!\n")
+    static let leads = ["休息结束后", "休息完", "回来之后", "回来后", "回来", "接下来", "下一步"]
+
     static func clauses(in text: String) -> [String] {
-        text.components(separatedBy: CharacterSet(charactersIn: "，,。；;！!\n"))
+        text.components(separatedBy: separators)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }
 
+    static func isQuestion(_ text: String) -> Bool {
+        text.mentions("？", "?", "吗", "能不能", "可不可以")
+    }
+
+    static func excerpt(_ value: String, in source: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: separators.union(.whitespacesAndNewlines))
+        return !trimmed.isEmpty && source.contains(value) ? trimmed : nil
+    }
+
     init(_ text: String) {
-        let leads = ["休息结束后", "休息完", "回来之后", "回来后", "回来", "接下来", "下一步"]
         var conditions: [String] = []
         var progress: String?
         var nextAction: String?
         var uncertain = false
 
         for clause in Self.clauses(in: text) {
-            if let lead = leads.first(where: { clause.hasPrefix($0) }) {
+            if Self.isDeferral(clause) || clause.matches(#"^我?(想先|先|想)?(休息|歇)(一下|一会儿?|片刻)吧?$"#) {
+                continue
+            } else if Self.isQuestion(clause) {
+                uncertain = true
+            } else if let lead = Self.leads.first(where: { clause.hasPrefix($0) }) {
                 let action = String(clause.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
                 if action.isEmpty || nextAction != nil { uncertain = true }
                 nextAction = action
-            } else if clause.mentions("？", "?", "吗", "能不能", "可不可以", "回来") {
+            } else if clause.contains("回来") {
                 uncertain = true
             } else if Self.isProgress(clause) {
                 if progress != nil { uncertain = true }
@@ -75,11 +90,26 @@ private struct ParsedNote {
         card = uncertain ? nil : ReturnCard(progress: progress, nextAction: nextAction)
     }
 
+    private static func isDeferral(_ text: String) -> Bool {
+        text.matches(#"^(回来之后|回来后?|休息完|等会儿?|待会儿?)?再(说|决定|考虑)吧?$"#)
+    }
+
+    /// A single unanswered question can legitimately produce no task. Mixed
+    /// or unclassified content still needs a verifiable card or a raw fallback.
+    static func isQuestionOnly(_ note: String) -> Bool {
+        let parts = clauses(in: note)
+        guard parts.count == 1, let question = parts.first,
+              question.matches(#"^[^?？]+[?？]$"#),
+              !question.mentions("回来", "稍后", "打算", "准备", "下一步", "还没", "尚未"),
+              !isProgress(question) else { return false }
+        return question.mentions("几", "多少", "怎么", "什么", "哪", "为何", "为什么", "吗", "能不能", "是否")
+    }
+
     private static func isProgress(_ text: String) -> Bool {
         text.mentions("未完成", "没写", "没读", "没检查", "没看", "写好", "写到",
                       "看到第", "读到", "做到", "做完", "写完", "看完", "读完", "改完", "完成了",
                       "返回了", "查过", "检查过", "核对过", "整理完")
-            || text.matches(#"(还没有?|尚未|未)(看|写|改|读|检查|做|完成|运行|核对|提交|查)"#)
+            || text.matches(#"(还没有?|尚未|未)(看|写|改|读|检查|做|完成|运行|跑通|核对|提交|查)"#)
             || text.matches(#"(有|共|剩|返回)\s*[0-9一二三四五六七八九十]+\s*(条|行|页|题|个|章)"#)
     }
 }
@@ -88,41 +118,64 @@ extension PreviewAssistant {
     /// Known clauses constrain the role of each excerpt. For unfamiliar wording
     /// a model may classify whole clauses, never substrings that lose "还没", a
     /// page number or the end of a sentence. Ambiguous cases keep the original.
-    static func verifies(_ card: ReturnCard, in note: String, known: ReturnCard?) -> Bool {
-        if let known, card == known { return true }
-        guard !card.isEmpty, card.progress != card.nextAction else { return false }
+    static func verifiedCard(_ raw: ReturnCard, in note: String, known: ReturnCard?) throws -> ReturnCard {
+        if raw.isEmpty {
+            guard !ParsedNote.clauses(in: note).isEmpty,
+                  known?.isEmpty == true || (known == nil && ParsedNote.isQuestionOnly(note)) else {
+                throw SuggestionRejection.emptyCard
+            }
+            return raw
+        }
+        // First require the entire submitted excerpt (even its punctuation)
+        // to occur in the source. Only the delimiters used by the parser can
+        // be removed. Never remove a question mark or normalize internal text.
+        func excerpt(_ value: String?, mismatch: SuggestionRejection) throws -> String? {
+            guard let value else { return nil }
+            guard let trimmed = ParsedNote.excerpt(value, in: note) else { throw mismatch }
+            return trimmed
+        }
+        let card = try ReturnCard(progress: excerpt(raw.progress, mismatch: .progressMismatch),
+                                  nextAction: excerpt(raw.nextAction, mismatch: .actionMismatch))
+        guard card.progress != card.nextAction else { throw SuggestionRejection.actionMismatch }
+        if card == known { return card }
         var progress = card.progress
         var next = card.nextAction
         for clause in ParsedNote.clauses(in: note) {
             if let recognized = ParsedNote(clause).card {
                 if let fact = recognized.progress {
-                    guard progress == fact else { return false }
+                    guard progress == fact else { throw SuggestionRejection.progressMismatch }
                     progress = nil
                 }
                 if let action = recognized.nextAction {
-                    guard next == action || next == clause else { return false }
+                    guard next == action || next == clause else { throw SuggestionRejection.actionMismatch }
                     next = nil
                 }
                 continue
             }
-            if clause == progress || clause == next {
-                guard !clause.mentions("？", "?", "吗", "能不能", "可不可以") else { return false }
-                if clause == progress {
-                    guard !clause.mentions("回来", "打算", "准备", "接下来", "下一步") else { return false }
-                    progress = nil
-                } else {
-                    next = nil
-                }
+            if ParsedNote.isQuestion(clause) { continue }
+            if clause.matches(#"^我?(稍后|待会儿?|等会儿?|打算|准备)"#) {
+                guard next == clause else { throw SuggestionRejection.actionMismatch }
+                next = nil
+            } else if clause == progress {
+                guard !clause.mentions("回来", "打算", "准备", "接下来", "下一步")
+                else { throw SuggestionRejection.progressMismatch }
+                progress = nil
+            } else if clause == next {
+                guard !clause.mentions("还没", "尚未") else { throw SuggestionRejection.actionMismatch }
+                next = nil
             }
         }
-        return progress == nil && next == nil
+        guard progress == nil else { throw SuggestionRejection.progressMismatch }
+        guard next == nil else { throw SuggestionRejection.actionMismatch }
+        return card
     }
 
-    static func verifiedReason(_ quote: String?, for request: AssistanceRequest, card: ReturnCard) -> String? {
-        guard let quote, !quote.isEmpty, quote.count <= 80, quote != card.progress,
-              !quote.mentions("？", "?", "吗"),
+    static func verifiedReason(_ raw: String?, for request: AssistanceRequest, card: ReturnCard) -> String? {
+        let source = request.correction ?? request.draft.note
+        guard let raw, raw.unicodeScalars.count <= 80, let quote = ParsedNote.excerpt(raw, in: source),
+              quote != card.progress, !ParsedNote.isQuestion(quote),
               card.nextAction.map({ !quote.contains($0) }) ?? true,
-              ParsedNote.clauses(in: request.correction ?? request.draft.note).contains(quote)
+              ParsedNote.clauses(in: source).contains(quote)
         else { return nil }
         return quote
     }
@@ -136,20 +189,21 @@ private struct BreakSignals {
     var isRecognized = false
 
     init(_ text: String) {
+        let uncertain = text.matches(#"(没(有)?|不是|未)(说|表示|确认)|不确定|不一定|未必|如果|假如"#)
         let permission = text.mentions("能出去", "可以出去", "能离座", "可以离座", "可以走动", "可以散步")
         let walking = text.mentions("走走", "走两步", "走动", "散步", "走一圈", "想走", "转转")
-        if text.matches(#"(不|别|没法|没打算|无法|禁止)(再|是|太)?(能|可以|方便|太想|想|愿意|要)?再?(走|离座|离开|出去|散步|动)"#)
+        if text.matches(#"(不|别|没法|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意|要)?再?(走|离座|离开|出去|散步|动)"#)
             || text.mentions("原地", "没人看", "无人看", "无人照看", "没人照看", "在座位上", "看着电脑") {
             movement = .stay
-        } else if permission && walking {
+        } else if !uncertain && permission && walking {
             movement = .walk
         }
 
-        if text.matches(#"(不|别|没|没打算|无法|禁止)(再|是|太)?(能|可以|方便|太想|想|愿意|要)?再?(听|出声|播|放|开声|开音)"#)
+        if text.matches(#"(不|别|没|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意|要)?再?(听|出声|播|放|开声|开音)"#)
             || text.mentions("静音", "不要声音", "声音关", "只想安静")
             || (text.contains("室友") && text.contains("睡")) {
             guide = false
-        } else if text.mentions("想听", "我要听", "请播放", "帮我放", "愿意听")
+        } else if !uncertain && text.mentions("想听", "我要听", "请播放", "帮我放", "愿意听")
                     && text.mentions("引导", "冥想", "放松音频") {
             guide = true
         }

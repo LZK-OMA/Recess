@@ -31,7 +31,7 @@ struct RelaySmoke {
             throw Failure.unexpectedEndpoint
         }
         let suggestion = try await DeepSeekAssistant().checkedSuggestion(request, mode: .off, online: true)
-        guard let suggestion, suggestion.online, suggestion.first == .quiet,
+        guard suggestion.online, suggestion.first == .quiet,
               suggestion.reasonQuote == "可电脑没人看",
               suggestion.conditions.need == .tired,
               suggestion.conditions.minutes == 3,

@@ -21,6 +21,26 @@ final class RestViewModel {
     private(set) var consent: DeepSeekConsent?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
+    #if DEBUG
+    @ObservationIgnored private(set) var lastReviewCode: String?
+    #endif
+
+    private enum ReviewEvent: String {
+        case acceptedCard, acceptedNoTask, preservedManual
+        case rejected, unsupportedDuration, noChanges, invalidInput
+        case clientDeadline, transportTimeout, relayTimeout, transportFailure, relayFailure, decodingFailure
+    }
+
+    /// Emit only a fixed category for a current, authorized request.
+    /// No identifiers, timings, request fields, model output or error descriptions.
+    private func record(_ event: ReviewEvent, reason: SuggestionRejection? = nil) {
+        #if DEBUG
+        guard sendingOnline else { return }
+        let code = event.rawValue + (reason.map { "." + $0.rawValue } ?? "")
+        lastReviewCode = code
+        print("[Recess.ai] \(code)")
+        #endif
+    }
 
     private(set) var page = Page.home
     private(set) var plan = RestPlan.quiet
@@ -181,6 +201,9 @@ final class RestViewModel {
         let mode = online ? PreviewMode.off : previewMode
         let provider = online ? cloud : assistant
         sendingOnline = online
+        #if DEBUG
+        lastReviewCode = nil
+        #endif
         let deadline = ContinuousClock.now.advanced(by: timeout)
         pendingID = id
         previewNotice = nil
@@ -189,7 +212,7 @@ final class RestViewModel {
         watchdog = Task { @MainActor [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) }
             catch { return }
-            self?.fallback(id: id, notice: "等待超时，已切回本地方案。")
+            self?.fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
         }
         work = Task { @MainActor [weak self] in
             do {
@@ -197,13 +220,11 @@ final class RestViewModel {
                 let checked = try await provider.checkedSuggestion(request, mode: mode, online: online)
                 guard let self, pendingID == id, page == .confirm else { return }
                 guard ContinuousClock.now < deadline else {
-                    fallback(id: id, notice: "等待超时，已切回本地方案。")
+                    fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
                     return
                 }
-                guard let checked else {
-                    fallback(id: id, notice: "未能核实整理结果，已切回本地方案。")
-                    return
-                }
+                let noTask = checked.card?.isEmpty == true && !hasManualCard
+                record(hasManualCard ? .preservedManual : (noTask ? .acceptedNoTask : .acceptedCard))
                 cancelRequest()
                 // Keep corrections even if the note is deleted or the user returns
                 // to the controls. Do not copy the note-free working draft as-is.
@@ -214,28 +235,37 @@ final class RestViewModel {
                 }
                 preview = checked
                 if !hasManualCard { draftCard = checked.card }
+                if online && noTask {
+                    previewNotice = "没有明确的学习进度或下一步，已保留原话。"
+                }
                 selectPlan()
+            } catch let reason as SuggestionRejection {
+                self?.fallback(id: id, event: .rejected, reason: reason,
+                               notice: "未能核实整理结果，已切回本地方案。")
             } catch CorrectionIssue.unsupportedDuration {
                 guard let self, pendingID == id else { return }
+                record(.unsupportedDuration)
                 reselectDuration()
             } catch CorrectionIssue.noChanges {
                 guard let self, pendingID == id else { return }
                 if online {
-                    fallback(id: id, notice: "无法确认新条件，已改为静休。可点「修改条件」手动调整。")
+                    fallback(id: id, event: .noChanges, notice: "无法确认新条件，已改为静休。可点「修改条件」手动调整。")
                     return
                 }
                 cancelRequest()
                 previewNotice = "没识别到新的条件，已保留原方案。也可以点「修改条件」手动调整。"
             } catch DeepSeekAssistant.Failure.tooLong {
-                self?.fallback(id: id, notice: "内容过长，未发送。可缩短留言后重试。")
+                self?.fallback(id: id, event: .invalidInput, notice: "内容过长，未发送。可缩短留言后重试。")
+            } catch DeepSeekAssistant.Failure.relayTimeout {
+                self?.fallback(id: id, event: .relayTimeout, notice: "等待超时，已切回本地方案。")
             } catch let error as URLError where error.code == .timedOut {
-                self?.fallback(id: id, notice: "等待超时，已切回本地方案。")
+                self?.fallback(id: id, event: .transportTimeout, notice: "等待超时，已切回本地方案。")
             } catch is URLError {
-                self?.fallback(id: id, notice: "未连上整理服务，请检查 Mac 上的本地代理。")
+                self?.fallback(id: id, event: .transportFailure, notice: "未连上整理服务，请检查 Mac 上的本地代理。")
             } catch DeepSeekAssistant.Failure.unavailable {
-                self?.fallback(id: id, notice: "整理未完成，请在 Mac 代理终端查看失败原因。")
+                self?.fallback(id: id, event: .relayFailure, notice: "整理未完成，请在 Mac 代理终端查看失败原因。")
             } catch {
-                self?.fallback(id: id, notice: "整理未完成，已切回本地方案。")
+                self?.fallback(id: id, event: .decodingFailure, notice: "整理未完成，已切回本地方案。")
             }
         }
     }
@@ -252,8 +282,9 @@ final class RestViewModel {
         selectPlan()
     }
 
-    private func fallback(id: UUID, notice: String) {
+    private func fallback(id: UUID, event: ReviewEvent, reason: SuggestionRejection? = nil, notice: String) {
         guard pendingID == id else { return }
+        record(event, reason: reason)
         keepOriginal()
         previewNotice = notice
     }

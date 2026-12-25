@@ -125,7 +125,9 @@ final class RelayTransportTests: XCTestCase {
             }
         }
         XCTAssertThrowsError(try DeepSeekAssistant.decode(data, response: response(504))) { error in
-            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            guard case DeepSeekAssistant.Failure.relayTimeout = error else {
+                return XCTFail("A relay timeout must be distinguishable from the client deadline")
+            }
         }
     }
 
