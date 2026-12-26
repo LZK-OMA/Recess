@@ -22,8 +22,13 @@ struct DeepSeekConsentView: View {
     var body: some View {
         NavigationStack {
             RestPage {
+                #if DEBUG && RECESS_FIXTURE
+                Text("本机模拟服务 · 127.0.0.1:18787 · 仅用虚构样本")
+                    .accessibilityIdentifier("consent.fixture")
+                #else
                 Text("Mac 代理默认通过同济大学人工智能服务平台调用 DeepSeek，也可手动配置为直连官方。请先在 Mac 终端核对接收平台，移除姓名、学号等隐私信息。")
                     .fixedSize(horizontal: false, vertical: true)
+                #endif
 
                 VStack(alignment: .leading, spacing: 12) {
                     message("原话", draft.note)

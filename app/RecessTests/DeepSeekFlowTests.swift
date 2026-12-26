@@ -10,7 +10,7 @@ final class DeepSeekFlowTests: XCTestCase {
     private var store: RestStore { RestStore(file: directory.appendingPathComponent("test.json")) }
     private let sample = RestDraft(minutes: 5, scene: .classroom,
                                    note: "坐久了有点僵，能出去走两步。回来接着看教材第 42 页图 3 下面那段。")
-    private let readingCard = ReturnCard(nextAction: "从第 42 页图 3 下方继续读")
+    private let readingCard = ReturnCard(progress: "已核对第 41 页的批注", nextAction: "从第 42 页图 3 下方继续读")
 
     override func tearDownWithError() throws {
         if FileManager.default.fileExists(atPath: directory.path) {
@@ -171,13 +171,14 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertFalse(model.usingDeepSeek)
             XCTAssertEqual(model.plan, .quiet)
             #if DEBUG
+            let terminal = try XCTUnwrap(model.lastTerminalMs)
             model.localPlanBecameVisible()
             XCTAssertNil(model.lastVisibleMs)
             model.consentSheetDidClose()
             if shouldShow {
                 model.localPlanBecameVisible()
                 let elapsed = try XCTUnwrap(model.lastVisibleMs)
-                XCTAssertGreaterThanOrEqual(elapsed, 0)
+                XCTAssertGreaterThanOrEqual(elapsed, terminal)
                 try await Task.sleep(for: .milliseconds(5))
                 model.localPlanBecameVisible()
                 XCTAssertEqual(model.lastVisibleMs, elapsed)
@@ -402,6 +403,11 @@ final class DeepSeekFlowTests: XCTestCase {
 
         let manual = ReturnCard(nextAction: "手动修改的私人内容")
         model.editCard(manual)
+        model.correct("先不发。")
+        let dismissed = try XCTUnwrap(model.consent)
+        model.dismissConsent()
+        model.sendOnce(dismissed.id)
+        XCTAssertNil(model.lastSentCorrectionID)
         model.correct("只剩一分钟，也不能出去了。")
         let correction = try XCTUnwrap(model.consent)
         XCTAssertEqual(correction.request.correction, "只剩一分钟，也不能出去了。")
@@ -412,6 +418,7 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertEqual(pendingCalls.count, 1)
         model.sendOnce(correction.id)
         try await settle(model)
+        XCTAssertEqual(model.lastSentCorrectionID, correction.id)
         XCTAssertEqual(model.conditions.minutes, 1)
         XCTAssertEqual(model.plan, .ease)
         XCTAssertFalse(model.conditions.canLeave)
@@ -445,6 +452,11 @@ final class DeepSeekFlowTests: XCTestCase {
         model.sendOnce(try XCTUnwrap(model.consent?.id))
         try await settle(model)
         XCTAssertTrue(model.usingDeepSeek)
+        #if DEBUG
+        XCTAssertEqual(model.lastReviewCode, "preservedManual")
+        #endif
+        XCTAssertFalse(model.conditions.canLeave)
+        XCTAssertFalse(model.conditions.wantsGuide)
         XCTAssertNil(model.reasonQuote)
         for expected in [RestPlan.ease, .quiet, .view] {
             XCTAssertEqual(model.plan, expected)
@@ -457,6 +469,12 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertEqual(model.session?.minutes, 1)
         XCTAssertEqual(model.session?.card, readingCard)
         XCTAssertEqual(model.session?.note, sample.note)
+        model.finishEarly()
+        let restored = RestViewModel(store: store)
+        XCTAssertEqual(restored.page, .result)
+        XCTAssertEqual(restored.returnCard, readingCard)
+        XCTAssertEqual(restored.session?.note, sample.note)
+        XCTAssertEqual(restored.session?.minutes, 1)
     }
 
     @MainActor
@@ -634,10 +652,57 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertFalse(model.usingDeepSeek)
         XCTAssertEqual(model.conditions.minutes, 1)
         XCTAssertFalse(model.conditions.canLeave)
+        XCTAssertTrue(model.conditions.movementChosen)
         XCTAssertFalse(model.conditions.wantsGuide)
         completeRest(model, minutes: 1, note: sample.note, card: readingCard)
         let calls = await spy.calls
         XCTAssertEqual(calls.count, 2)
+    }
+
+    @MainActor
+    func testSkippingCorrectionKeepsBothManualFieldsAndSilenceDespiteLateSuccess() async throws {
+        let note = "我戴着耳机，想听一段放松引导。刚写好报告标题。"
+        let correction = "只剩三分钟，别出声。"
+        let manual = ReturnCard(progress: "已定下题目", nextAction: "先写摘要")
+        let late = AssistanceReply(plans: [.view], card: ReturnCard(progress: "刚写好报告标题"),
+                                   wantsGuide: false, minutes: 3)
+        let spy = RecordingCloud(correction: .success(late))
+        let model = RestViewModel(store: store, cloud: spy)
+        model.draft = RestDraft(minutes: 5, scene: .dorm, note: note)
+        try await submitDraft(model)
+        XCTAssertEqual(model.plan, .guide)
+        model.editCard(manual)
+        model.correct(correction)
+        let consent = try XCTUnwrap(model.consent)
+        // A valid, different recommendation would be accepted if the request were still active.
+        XCTAssertEqual(try CheckedSuggestion(validating: consent.request, reply: late, online: true).first, .view)
+        await spy.pauseNextCall()
+        model.sendOnce(consent.id)
+        try await spy.waitUntilPaused()
+        model.keepOriginal()
+        XCTAssertFalse(model.preparing)
+        XCTAssertEqual(model.returnCard, manual)
+        model.sendOnce(consent.id)
+        await spy.finish()
+        try await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertFalse(model.usingDeepSeek)
+        XCTAssertTrue(model.conditions.soundChosen)
+        XCTAssertFalse(model.conditions.wantsGuide)
+        XCTAssertEqual(model.conditions.minutes, 3)
+        XCTAssertFalse(model.canSwap)
+        #if DEBUG
+        XCTAssertNil(model.lastReviewCode)
+        #endif
+        let calls = await spy.calls
+        XCTAssertEqual(calls.count, 2)
+        let sent = try XCTUnwrap(calls.last)
+        let body = try XCTUnwrap(DeepSeekAssistant.makeRequest(sent).httpBody)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(Set(payload.keys), ["note", "scene", "minutes", "movement", "sound", "correction"])
+        XCTAssertEqual(payload["note"] as? String, note)
+        XCTAssertEqual(payload["correction"] as? String, correction)
+        completeRest(model, minutes: 3, note: note, card: manual)
     }
 
     @MainActor
@@ -724,6 +789,13 @@ final class DeepSeekFlowTests: XCTestCase {
                 if action == .timeout { completeRest(model, minutes: 5, note: sample.note) }
             }
         }
+    }
+
+    func testOnlineReviewLeavesRoomForRenderingWithoutExtendingShortTimeouts() {
+        XCTAssertEqual(RestViewModel.analysisBudget(.seconds(3), online: true), .milliseconds(2900))
+        XCTAssertEqual(RestViewModel.analysisBudget(.seconds(3), online: false), .seconds(3))
+        XCTAssertEqual(RestViewModel.analysisBudget(.milliseconds(50), online: true), .milliseconds(50))
+        XCTAssertEqual(RestViewModel.analysisBudget(.zero, online: true), .zero)
     }
 
     @MainActor

@@ -1,6 +1,12 @@
 # Recess · DeepSeek 模拟器联调
 
-**最近一次真实验收为第六轮 `f72cc56`。** 同济网关下，有任务的首次有效结果为 **40/50（80%）**。主组 7 次 `relay.plans`、2 次 `relay.conditions`，另有 1 次 B 无可行候选。140 次 App 调用均未超时，20 次失败均完整回退。独立探测仍有 6/18 超时。新版待 Mac 按[十批清单](#mac-验收清单)复测，请用同一提交重启代理并重新编译 App。
+**第七轮 Mac 增量回归 `4a7628a` 首次有效 6/6，其中 A/E 为 4/4。** 未出现代理拒绝、App 拒绝或上游超时，真实回退未触发。只测了 A、E、B、C、E、A。最近完整验收是第六轮 `f72cc56` 的 **40/50（80%）**，主组 7 次 `relay.plans`、2 次 `relay.conditions`，另有 1 次 B 无可行候选。两轮分开统计。正式判断是否达到 90% 仍需按[十批清单](#mac-验收清单)同版测试。
+
+## 第七轮后的调整
+
+- **先测等待与回退。** 第六轮受控延迟下，本地方案到 3057、3069 毫秒才可见。现在从处理「仅本次发送」起，准备、请求和复核共用 2900 毫秒，截止任务与采纳检查共用同一时刻。3 秒总预算中预留 100 毫秒给主线程调度和显示。最后 100 毫秒才复核完成的回复也会回退。URLSession 仍限 3 秒，真实代理 2.8 秒、空闲连接上限 60 秒。实际可见时刻需在模拟器测量。
+- **手改卡和最新条件。** 本机模拟改口也先应用明确的限制，再启动异步整理。立即跳过、开始、只计时或返回改条件时沿用新时长和限制。线上改口仍按次授权，取消授权保留输入，确认后清空。手改的两栏只留在本机，改口成功记 `preservedManual`，失败保留对应失败码。
+- **A/E 保持现状。** 保留第七轮提示词、严格校验及本机排序。再遇拒绝先看 `issue/detail` 和 App 终态，同类问题复现后再补虚构用例。不要求保存或回传模型原文。
 
 ## 第六轮后的调整
 
@@ -91,7 +97,7 @@ bash server/start.sh --check
 - App 每次只发送核对过的本次原话、时长、场景和状态（如有）、离座与声音选项、当次改口（如有）。反馈排序留在本机。手改卡片、历史、验收答案和上一轮对话不会加入请求。
 - [同济平台](https://nic.tongji.edu.cn/info/1195/1594.htm)兼容 OpenAI 接口。学校模式按[接入示例](https://blog.yeyupiaoling.cn/article/1794282369768)使用校方模型 ID，参照[同济模型客户端说明](https://marketplace.visualstudio.com/items?itemName=yurilzh.tongji-copilot)传入 `reasoning_effort: "none"`，通过提示词要求 JSON。官方模式沿用 [DeepSeek 对话 API](https://api-docs.deepseek.com/zh-cn/) 和 [JSON 输出说明](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)。两者都使用非流式请求并严格校验返回结果。
 - 代理不保存对话，不向 App 下发密钥，不记录请求或上游错误正文。已经发送的内容受服务方的数据政策约束，清除设备上的留言不会撤回请求。联调请用虚构信息。
-- 代理只接受 `POST /v1/rest` 和至多 8 KiB 的 JSON，等待上游最多约 2.8 秒。App 从处理本次发送起最多等 3 秒，含本机准备和复核。拒绝、超时、断网或结果无法校验时回到本机静休，原话仍在，不自动补发。等待中可直接开始或删除留言。手改卡片优先保留。
+- 代理只接受 `POST /v1/rest` 和至多 8 KiB 的 JSON，等待上游最多约 2.8 秒。App 的 3 秒预算含 2.9 秒请求与复核、100 毫秒显示余量。拒绝、超时、断网或结果无法校验时回到本机静休，原话仍在，不自动补发。等待中可直接开始或删除留言。手改卡片优先保留。
 - 代理检查字段与原文引用。App 复核分句、时长、离座和声音许可等，再从允许的方案中选取建议。无法核实的解释不展示。规则覆盖的中文表达有限，遇到未识别的改口时请核对当前时长，必要时点「修改条件」。改口再次确认后，可明确识别的新时长和更严格的条件会在本机先行生效。
 
 ## 无密钥验证
@@ -111,6 +117,23 @@ workdir=$(mktemp -d)
 swiftc -swift-version 5 -D RECESS_FIXTURE app/Recess/Domain/*.swift server/Smoke.swift -o "$workdir/recess-smoke"
 "$workdir/recess-smoke"
 ```
+
+### 延迟与手改卡增量测试
+
+在装有 Xcode 16+、iPhone 16 Pro 模拟器和 Node.js 22+ 的 Mac 上，从仓库根目录执行以下命令。无需密钥，勿启动其他占用 18787 的服务。
+
+```sh
+bash server/test-fallback.sh
+```
+
+[脚本](../server/test-fallback.sh)启动 `node server/fixture.mjs --delays`，只监听 `127.0.0.1:18787`，退出时停止这个进程。仅模拟服务使用 10 秒上限，以便先触发 App 截止。Xcode 以 `DEBUG RECESS_FIXTURE` 构建，串行运行以下两个 UI 测试，授权页缺少模拟服务标记时停止发送。两项都应执行，四种模拟延迟各出现一次。下次真实联调前用普通 Debug 配置重新运行 App。
+
+| 用例 | 模拟顺序 | 通过条件 |
+| --- | --- | --- |
+| A 首次 | 3 分钟图书馆，延迟 5 秒 | `clientDeadline`，原位静休、不离座、静音，开始并提前结束后原话仍在 |
+| C 手改与改口 | 课间 5 分钟，延迟 2.8 秒。手改两栏后改成 3 分钟，立即返回。再改为 1 分钟且禁止离座，延迟 8 秒 | 先 `acceptedCard` 附近走走，再 `preservedManual`。最后 `clientDeadline`，1 分钟原位静休，确认页和结束页都有原话及两栏手改内容 |
+
+测试记录在脚本打印的临时目录中。保留 `fixture.log` 及 `Fallback.xcresult` 内的截图。回退截图名与测试输出列出 `terminalMs`、`renderMs`（终态到可见，含调度）和 `localVisibleMs`，数据来自 App 内的时钟。两次 `localVisibleMs` 都应 ≤3000。授权页或编辑页遮挡、App 在后台或标题不足一半可见时不记可见。缺测、超时、未执行各自单列。客户端断开时模拟服务会取消等待，忽略取消的迟到回复另由 Swift 单测覆盖。
 
 ## 分段耗时与独立实验
 
@@ -184,7 +207,7 @@ node server/summarize.mjs < "$probeLog"
 | `rejected.durationMismatch`、`rejected.needMismatch`、`rejected.movementMismatch`、`rejected.soundMismatch` | 核对时长、状态、离座、声音与改口证据 |
 | `rejected.invalidPlans`、`rejected.noFeasiblePlan` | 方案列表无效，或没有符合本次条件的候选 |
 | `noChanges`、`unsupportedDuration`、`invalidInput` | 未核实到条件变化、时长不支持或内容过长。部分无效输入在本机拦截，不能据此推断上游调用次数 |
-| `clientDeadline`、`transportTimeout`、`relayTimeout` | App 的 3 秒截止、URLSession 超时、代理返回 504。以首先到达的事件为准，三者不能重复计数 |
+| `clientDeadline`、`transportTimeout`、`relayTimeout` | App 请求与复核截止（本版 2.9 秒）、URLSession 超时、代理返回 504。以首先到达的事件为准，三者不能重复计数 |
 | `transportFailure`、`relayFailure`、`decodingFailure` | 本机连接、代理报错、App 解码失败。代理拒绝时另看 Mac 终端的固定原因码，如 `[relay.schema]`、`[relay.progress_excerpt]`、`[relay.upstream_timeout]` |
 
 出现 `[Recess.ai] rejected.progressMismatch` 时，查找紧邻其前的 `[Recess.review] progress.*`。每次仍只计一个终态。子码只描述最先发现的差异，不附原话、模型内容、用户标识或请求参数。

@@ -19,6 +19,7 @@ final class RestViewModel {
     private var pendingID: UUID?
     private var sendingOnline = false
     private(set) var consent: DeepSeekConsent?
+    private(set) var lastSentCorrectionID: UUID?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     #if DEBUG
@@ -27,7 +28,8 @@ final class RestViewModel {
     @ObservationIgnored private(set) var lastActionIssue: SuggestionRejection.ActionIssue?
     @ObservationIgnored private var sendTime: ContinuousClock.Instant?
     @ObservationIgnored private var fallbackSendTime: ContinuousClock.Instant?
-    @ObservationIgnored private(set) var lastVisibleMs: Int?
+    @ObservationIgnored private(set) var lastTerminalMs: Int?
+    private(set) var lastVisibleMs: Int?
     private(set) var consentSheetClosed = false
 
     // Relative times only. Never emit wall time, identifiers or request data.
@@ -74,7 +76,7 @@ final class RestViewModel {
         }
         lastReviewCode = code
         print("[Recess.ai] \(code)")
-        if let sendTime { trace(.terminal, since: sendTime) }
+        if let sendTime { lastTerminalMs = trace(.terminal, since: sendTime) }
         #endif
     }
 
@@ -174,6 +176,7 @@ final class RestViewModel {
         } else {
             guard page == .confirm, usingDeepSeek, !preparing,
                   applyLocalLimits(snapshot.request) else { return }
+            lastSentCorrectionID = id
         }
         analyze(snapshot.request, authorizedAt: tapped)
     }
@@ -199,14 +202,16 @@ final class RestViewModel {
     }
 
     /// Cancelling the disclosure sheet never reaches this point.
-    private func applyLocalLimits(_ request: AssistanceRequest) -> Bool {
+    private func applyLocalLimits(_ request: AssistanceRequest, keepUnchangedPreview: Bool = false) -> Bool {
         guard request.correction != nil else { return true }
         let updated = tightenedDraft(for: request)
         guard let minutes = updated.minutes, RestDraft.durations.contains(minutes) else {
             reselectDuration(keeping: updated)
             return false
         }
-        draft = updated
+        // A local correction with no recognized limits may be a no-op. In
+        // that case keep the preview and the user's selection until review.
+        if !keepUnchangedPreview || updated != request.draft { draft = updated }
         return true
     }
 
@@ -237,9 +242,17 @@ final class RestViewModel {
         let request = AssistanceRequest(draft: current, correction: correction)
         if usingDeepSeek {
             consent = DeepSeekConsent(request: request)
-        } else {
+        } else if applyLocalLimits(request, keepUnchangedPreview: true) {
+            // Skip, direct start and editing must see the new restrictions
+            // even if they happen before the analysis task gets to run.
             analyze(request)
         }
+    }
+
+    /// The three seconds start at the send tap and include showing the
+    /// fallback. Reserve 100 ms for scheduling and the first visible frame.
+    static func analysisBudget(_ timeout: Duration, online: Bool) -> Duration {
+        online ? min(timeout, .seconds(3) - .milliseconds(100)) : timeout
     }
 
     private func analyze(_ request: AssistanceRequest, authorizedAt: ContinuousClock.Instant? = nil) {
@@ -253,6 +266,7 @@ final class RestViewModel {
         lastReviewCode = nil
         lastProgressIssue = nil
         lastActionIssue = nil
+        lastTerminalMs = nil
         lastVisibleMs = nil
         if let authorizedAt {
             sendTime = authorizedAt
@@ -262,7 +276,8 @@ final class RestViewModel {
         }
         #endif
         // Include local preparation after the one-time send action in the budget.
-        let deadline = (authorizedAt ?? ContinuousClock.now).advanced(by: timeout)
+        let budget = Self.analysisBudget(timeout, online: online)
+        let deadline = (authorizedAt ?? ContinuousClock.now).advanced(by: budget)
         pendingID = id
         previewNotice = nil
         // Independent deadline: even a provider that ignores cancellation cannot

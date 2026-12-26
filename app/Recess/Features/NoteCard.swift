@@ -10,6 +10,7 @@ struct NoteCard: View {
     let model: RestViewModel
     let text: String
     var preview = false
+    var onCoverChange: (Bool) -> Void = { _ in }
     @State private var expanded = true
     @State private var showingOriginal = false
     @State private var editing: NoteEditTarget?
@@ -65,7 +66,11 @@ struct NoteCard: View {
         }
         .padding(18)
         .background(RecessStyle.sage.opacity(0.78), in: .rect(cornerRadius: 20))
-        .sheet(item: $editing) { target in
+        .onChange(of: editing) { _, target in
+            if target != nil { onCoverChange(true) }
+        }
+        .onChange(of: deleting) { _, presented in onCoverChange(presented) }
+        .sheet(item: $editing, onDismiss: { onCoverChange(false) }) { target in
             NoteEditor(target: target, model: model, original: text)
         }
         .confirmationDialog(hasSummary ? "删除原话和返回卡？" : "删除本次留言？",

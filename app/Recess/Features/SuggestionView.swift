@@ -3,6 +3,7 @@ import SwiftUI
 struct SuggestionView: View {
     let model: RestViewModel
     @State private var correction = ""
+    @State private var noteCovered = false
     @FocusState private var editingCorrection: Bool
     #if DEBUG
     @Environment(\.scenePhase) private var phase
@@ -20,11 +21,29 @@ struct SuggestionView: View {
     }
 
     var body: some View {
+        ScrollViewReader { scroll in
+            page
+                .onChange(of: model.lastSentCorrectionID) {
+                    // A fast reply can skip the entire waiting frame. Cancelling
+                    // consent, on the other hand, must leave the input intact.
+                    correction = ""
+                    scroll.scrollTo("confirm.change", anchor: .top)
+                }
+                .onChange(of: model.preparing) { _, preparing in
+                    if !preparing && !model.isPreview {
+                        scroll.scrollTo("confirm.change", anchor: .top)
+                    }
+                }
+        }
+    }
+
+    private var page: some View {
         RestPage {
             Button(action: model.changeConditions) {
                 Label("修改条件", systemImage: "chevron.left").frame(minHeight: 44)
             }
             .accessibilityIdentifier("confirm.change")
+            .id("confirm.change")
             if !model.preparing, let minutes = model.conditions.minutes {
                 Text("\(minutes) 分钟 · \(model.plan == .walk ? "离座" : "不离座") · \(model.plan == .guide ? "耳机有声" : "静音")")
                     .font(.headline)
@@ -51,18 +70,21 @@ struct SuggestionView: View {
                     Text("本地方案，保留原话")
                         .font(.subheadline).foregroundStyle(RecessStyle.muted)
                 }
-                NoteCard(model: model, text: model.draft.note, preview: true)
+                NoteCard(model: model, text: model.draft.note, preview: true,
+                         onCoverChange: { noteCovered = $0 })
             }
         } actions: {
-            ActionButton(title: model.preparing ? "直接休息（原位静音）" : "开始休息") { model.start() }
-                .accessibilityIdentifier("confirm.start")
+            let direct = model.preparing
+            ActionButton(title: direct ? "直接休息（原位静音）" : "开始休息") {
+                // Honor the rendered button even if a reply has just arrived.
+                if direct { model.keepOriginal() }
+                model.start()
+            }
+            .accessibilityIdentifier("confirm.start")
             ActionButton(title: "只计时", symbol: "stopwatch", primary: false) {
                 model.start(timerOnly: true)
             }
             .accessibilityIdentifier("confirm.timer")
-        }
-        .onChange(of: model.preparing) { _, preparing in
-            if preparing { correction = "" }
         }
     }
 
@@ -78,9 +100,15 @@ struct SuggestionView: View {
             Text(model.plan.title)
                 .font(RecessStyle.title).accessibilityAddTraits(.isHeader)
                 #if DEBUG
+                #if RECESS_FIXTURE
+                // UI tests read the App's clock, independent of XCTest polling.
+                .accessibilityIdentifier("fixture.\(model.lastReviewCode ?? "none")" +
+                                         (model.lastVisibleMs == nil ? "" : ".visible"))
+                .accessibilityValue(Text(verbatim: "\(model.lastTerminalMs ?? -1),\(model.lastVisibleMs ?? -1)"))
+                #endif
                 .onScrollVisibilityChange(threshold: 0.5) { titleInView = $0 }
                 .onDisappear { titleInView = false }
-                .onChange(of: titleInView && phase == .active && model.consentSheetClosed,
+                .onChange(of: titleInView && phase == .active && model.consentSheetClosed && !noteCovered,
                           initial: true) { _, visible in
                     if visible { model.localPlanBecameVisible() }
                 }

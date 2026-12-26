@@ -102,6 +102,42 @@ final class AssistanceFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testImmediateActionsRespectCorrectionBeforeLocalAnalysisRuns() async throws {
+        enum Action: CaseIterable { case skip, start, timer, change }
+        for action in Action.allCases {
+            let model = RestViewModel(store: store)
+            model.previewMode = .local
+            model.draft = RestDraft(minutes: 5, scene: .classroom, note: sampleC)
+            model.suggest()
+            try await settle(model)
+            XCTAssertEqual(model.plan, .walk)
+            model.editCard(revision)
+
+            // Keep the main actor until the user action has cancelled the pending work.
+            model.correct("只剩一分钟，也不能出去了。")
+            XCTAssertTrue(model.preparing)
+            if action == .change {
+                model.changeConditions()
+                XCTAssertEqual(model.page, .home)
+                XCTAssertEqual(model.draft.minutes, 1)
+                XCTAssertTrue(model.draft.movementChosen)
+                XCTAssertFalse(model.draft.canLeave)
+                XCTAssertEqual(model.returnCard, revision)
+                continue
+            }
+            if action == .skip { model.keepOriginal() }
+            model.start(timerOnly: action == .timer)
+            XCTAssertFalse(model.preparing)
+            XCTAssertEqual(model.session?.minutes, 1, "\(action)")
+            XCTAssertEqual(model.session?.plan, action == .timer ? .timer : .quiet, "\(action)")
+            model.finishEarly()
+            XCTAssertEqual(model.session?.note, sampleC)
+            XCTAssertEqual(model.returnCard, revision)
+            model.leave()
+        }
+    }
+
+    @MainActor
     func testHistoryAppliesToParsedConditionsButViewExclusionWins() async throws {
         let model = RestViewModel(store: store)
         model.setPersonalization(true)
