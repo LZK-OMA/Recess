@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { request } from 'node:http';
+import { Agent, createServer, request } from 'node:http';
+import https from 'node:https';
 import { test } from 'node:test';
-import { instruction, validInput, validReply } from './contract.mjs';
+import { instruction, replyIssue, validInput, validReply } from './contract.mjs';
+import { checkModel, providerFor, requestUpstream } from './provider.mjs';
 import { createRelay } from './relay.mjs';
 
 const input = {
@@ -18,9 +20,9 @@ const completion = (value, reason = 'stop') => Response.json({
 });
 
 // Only a real loopback connection is exercised. Every upstream is injected.
-async function setup(t, fetchImpl, { providerName, timeoutMs, onFailure } = {}) {
+async function setup(t, fetchImpl, { providerName, timeoutMs, onFailure, onTiming } = {}) {
   assert.equal(typeof fetchImpl, 'function');
-  const server = createRelay({ apiKey: 'fixture-only', fetchImpl, providerName, timeoutMs, onFailure });
+  const server = createRelay({ apiKey: 'fixture-only', fetchImpl, providerName, timeoutMs, onFailure, onTiming });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -114,8 +116,42 @@ test('a correction can supply the reason but cannot substitute a learning task',
   const url = await setup(t, async () => completion(update));
   const data = { ...input, correction };
   assert.deepEqual(await (await post(url, data)).json(), update);
+  update.reasonQuote = input.note;
+  assert.deepEqual(await (await post(url, data)).json(), { ...update, reasonQuote: null });
   update.nextAction = '不能出去了';
   assert.equal((await post(url, data)).status, 502);
+});
+
+test('an unsupported E citation is removed without repairing any other field', async t => {
+  const data = { ...input, movement: 'unspecified', sound: 'unspecified', scene: 'library',
+    note: '脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。' };
+  const result = { ...reply, need: 'tired', movement: 'stay',
+    progress: '接口有 10 条', nextAction: '看看筛完剩几条', reasonQuote: '虚构理由，允许离座' };
+  const events = [];
+  let candidate = result;
+  let calls = 0;
+  const url = await setup(t, async () => {
+    calls++;
+    return completion(candidate);
+  }, { onTiming: entry => events.push(entry) });
+  assert.equal(replyIssue(result, data), 'reason_excerpt');
+  const response = await post(url, data);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ...result, reasonQuote: null });
+  assert.equal(events[0].reasonDropped, true);
+  assert.equal(events[0].outcome, 'ok');
+  for (const invalid of [
+    { plans: ['timer'] }, { movement: 'leave' }, { wantsGuide: 'yes' }, { minutes: 1.5 },
+    { progress: '接口有 12 条' }, { nextAction: '检查数据' }, { extra: true }
+  ]) {
+    candidate = { ...result, ...invalid };
+    assert.equal((await post(url, data)).status, 502);
+    assert.equal(events.at(-1).outcome, 'failed');
+    assert.equal(events.at(-1).reasonDropped, false);
+  }
+  assert.equal(calls, 8);
+  assert.equal(events.length, calls);
+  assert.doesNotMatch(JSON.stringify(events), /虚构|离座|接口|fixture-only|tired|library/);
 });
 
 test('prompt demonstrates the eight fields with evidence independent of selected options', () => {
@@ -125,6 +161,8 @@ test('prompt demonstrates the eight fields with evidence independent of selected
   assert.equal(validReply(output, example), true);
   assert.equal(output.minutes, null);
   assert.ok(output.progress.includes('还没'));
+  assert.match(output.nextAction, /^稍后/u);
+  assert.match(instruction, /保留“稍后”[^。]*“我打算”/u);
   assert.match(instruction, /JSON/u);
   assert.match(instruction, /，,。；;！!/u);
   assert.match(instruction, /问号/u);
@@ -252,7 +290,8 @@ test('rejects non-extractive text, missing keys, invalid enums and provider meta
     { plans: [] }, { plans: ['timer'] }, { plans: ['quiet', 'quiet'] }, { plans: 'quiet' },
     { progress: '已看完第 12 页' }, { nextAction: '求解' }, { nextAction: ' ' },
     { need: 'foo' }, { movement: 'unspecified' }, { minutes: 1.5 }, { wantsGuide: 1 },
-    { reasonQuote: '虚构原因' }, { reasonQuote: undefined }, { history: [] }
+    { reasonQuote: ' ' }, { reasonQuote: [] }, { reasonQuote: '字'.repeat(81) },
+    { reasonQuote: '\ud800' }, { reasonQuote: undefined }, { history: [] }
   ]) {
     candidate = { ...reply, ...invalid };
     const response = await post(url);
@@ -304,7 +343,7 @@ test('validation reports a fixed terminal code, never raw content, and never re-
     ['conditions', completion({ ...reply, movement: sensitive })],
     ['progress_excerpt', completion({ ...reply, progress: sensitive })],
     ['next_action_excerpt', completion({ ...reply, nextAction: sensitive })],
-    ['reason_excerpt', completion({ ...reply, reasonQuote: sensitive })]
+    ['reason_format', completion({ ...reply, reasonQuote: [sensitive] })]
   ];
   for (const [code, mock] of cases) {
     fixture = mock;
@@ -322,32 +361,140 @@ test('validation reports a fixed terminal code, never raw content, and never re-
 test('upstream deadline aborts the provider and returns a safe timeout', async t => {
   let signal;
   const diagnostics = [];
+  const timings = [];
   const url = await setup(t, async (_, options) => {
     signal = options.signal;
     await once(signal, 'abort');
     signal.throwIfAborted();
-  }, { timeoutMs: 30, onFailure: message => diagnostics.push(message) });
+  }, { timeoutMs: 30, onFailure: message => diagnostics.push(message), onTiming: entry => timings.push(entry) });
   const response = await post(url);
   assert.equal(response.status, 504);
   assert.equal(signal.aborted, true);
   assert.deepEqual(await response.json(), { error: 'timeout' });
   assert.equal(diagnostics.length, 1);
   assert.match(diagnostics[0], /^\[relay\.upstream_timeout\] .*超时/u);
+  assert.equal(timings.length, 1);
+  assert.deepEqual(timings[0], {
+    outcome: 'timeout', timeoutMs: 30, connection: 'unknown', last: 'start',
+    sentMs: null, headersMs: null, bodyMs: null, checkedMs: null,
+    totalMs: timings[0].totalMs, reasonDropped: false
+  });
 });
 
 test('closing the client cancels the provider before the deadline', { timeout: 2000 }, async t => {
   const started = Promise.withResolvers();
   const aborted = Promise.withResolvers();
+  const timings = [];
   const url = await setup(t, async (_, { signal }) => {
     started.resolve();
     await once(signal, 'abort');
     aborted.resolve(signal.reason.name);
     signal.throwIfAborted();
-  });
+  }, { onTiming: timing => timings.push(timing) });
   const client = new AbortController();
   const result = post(url, input, { signal: client.signal }).catch(error => error.name);
   await started.promise;
   client.abort();
   assert.equal(await result, 'AbortError');
   assert.equal(await aborted.promise, 'AbortError');
+  assert.deepEqual(timings.map(t => t.outcome), ['cancelled']);
+});
+
+test('a transport ignoring abort cannot delay 504 or overwrite its single timing', { timeout: 2000 }, async t => {
+  const timings = [];
+  const late = Promise.withResolvers();
+  const url = await setup(t, (_, options, sent) => {
+    sent(true);
+    return late.promise;
+  }, { timeoutMs: 40, onTiming: timing => timings.push(timing) });
+  assert.equal((await post(url)).status, 504);
+  late.resolve(completion(reply));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timings.length, 1);
+  const [entry] = timings;
+  assert.equal(entry.outcome, 'timeout');
+  assert.equal(entry.last, 'sent');
+  assert.equal(entry.connection, 'reused');
+  assert.equal(entry.headersMs, null);
+});
+
+test('timing separates completed reads from decoding and validation failures', async t => {
+  const events = [];
+  let response;
+  const url = await setup(t, async () => response, { onTiming: entry => events.push(entry) });
+  assert.equal((await post(url, { ...input, timeoutMs: 8000 })).status, 400);
+  assert.equal(events.length, 0);
+  for (response of [new Response('private-body'), completion({ ...reply, plans: [] }), completion(reply)]) {
+    await post(url);
+  }
+  assert.deepEqual(events.map(e => [e.outcome, e.last]), [
+    ['failed', 'body'], ['failed', 'checked'], ['ok', 'checked']
+  ]);
+  for (const entry of events) {
+    assert.equal(entry.timeoutMs, 2800);
+    assert.ok(entry.bodyMs !== null && entry.bodyMs >= entry.headersMs);
+    assert.equal(entry.sentMs, null);
+    assert.equal(entry.reasonDropped, false);
+  }
+  assert.doesNotMatch(JSON.stringify(events), /private|fixture|插图|Bearer|reply|Authorization/);
+});
+
+test('one connection serves the model check and serial POSTs without retry or redirect', async t => {
+  const timings = [];
+  const requests = [];
+  let mode = 'ok';
+  const upstream = createServer(async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    requests.push({ path: req.url, port: req.socket.remotePort, method: req.method, body });
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: providerFor().model }] }));
+    if (mode === 'redirect') return res.writeHead(307, { Location: '/not-allowed' }).end();
+    if (mode === 'disconnect') return res.destroy();
+    if (mode === 'headers') return res.write('{"choices":');
+    if (mode === 'sent') return;
+    res.end(await completion(reply).text());
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const agent = new Agent({ keepAlive: true });
+  t.after(() => {
+    agent.destroy();
+    upstream.closeAllConnections();
+    upstream.close();
+  });
+  // Exercise the production transport with just TLS and the remote address
+  // replaced. The simulated gateway receives only requests on loopback.
+  const transport = t.mock.method(https, 'request', (target, options, callback) =>
+    request({ ...options, agent, hostname: '127.0.0.1', port: upstream.address().port,
+      path: new URL(target).pathname }, callback));
+  await checkModel(providerFor(), 'fixture-only');
+  const url = await setup(t, requestUpstream, {
+    timeoutMs: 180, onTiming: timing => timings.push(timing)
+  });
+  for (mode of ['ok', 'ok', 'disconnect', 'ok', 'redirect', 'sent', 'headers', 'ok']) {
+    const response = await post(url);
+    const timeout = mode === 'sent' || mode === 'headers';
+    assert.equal(response.status, timeout ? 504 : (mode === 'ok' ? 200 : 502));
+    if (timeout) assert.equal(timings.at(-1).last, mode);
+  }
+  assert.equal(transport.mock.callCount(), 9);
+  const pool = transport.mock.calls[0].arguments[1].agent;
+  assert.ok(pool instanceof https.Agent && pool.options.keepAlive);
+  assert.ok(transport.mock.calls.every(c => c.arguments[1].agent === pool));
+  assert.equal(requests.length, 9);
+  assert.equal(requests[0].path, '/v1/models');
+  assert.equal(requests[0].body, '');
+  assert.equal(requests[0].port, requests[2].port);
+  for (const req of requests.slice(1)) {
+    assert.equal(req.path, '/v1/chat/completions');
+    assert.equal(req.method, 'POST');
+    assert.equal(JSON.parse(req.body).messages[1].content, JSON.stringify(input));
+  }
+  assert.equal(timings.length, 8);
+  assert.deepEqual(timings.slice(0, 4).map(t => t.connection), ['reused', 'reused', 'reused', 'new']);
+  for (const e of timings.filter(t => t.outcome === 'ok')) {
+    const times = [e.sentMs, e.headersMs, e.bodyMs, e.checkedMs, e.totalMs];
+    assert.ok(times.every(Number.isSafeInteger));
+    assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  }
 });

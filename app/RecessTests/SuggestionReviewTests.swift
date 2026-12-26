@@ -100,6 +100,77 @@ final class SuggestionReviewTests: XCTestCase {
         assertRejected(.needMismatch, request, reply)
     }
 
+    func testSeatRestrictionKeepsShortStretchAheadOfQuietForAnIntendedWalk() throws {
+        let request = AssistanceRequest(draft: draft, correction: "只剩一分钟，也不能出去了。")
+        let cases: [[RestPlan]] = [[.quiet, .ease], [.ease, .quiet], [.quiet]]
+        for plans in cases {
+            let reply = AssistanceReply(plans: plans, card: card, movement: .stay, minutes: 1,
+                                        reasonQuote: "也不能出去了")
+            let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
+            XCTAssertEqual(result.first, .ease)
+            XCTAssertEqual(result.reasonQuote, plans.first == .ease ? reply.reasonQuote : nil)
+            XCTAssertEqual(result.conditions.offers, [.ease, .quiet, .view])
+        }
+        assertRejected(.noFeasiblePlan, request, AssistanceReply(
+            plans: [.walk, .guide], card: card, movement: .stay, minutes: 1))
+    }
+
+    func testStretchPriorityRequiresPriorIntentAndAFeasibleLocalOffer() throws {
+        let short = AssistanceReply(plans: [.quiet, .ease], card: card, movement: .stay, minutes: 1)
+        var prior = draft
+        prior.wantsWalk = false
+        let noIntent = AssistanceRequest(draft: prior, correction: "只剩一分钟，不能出去。")
+        XCTAssertEqual(try CheckedSuggestion(validating: noIntent, reply: short, online: true).first, .quiet)
+
+        let fiveMinutes = AssistanceRequest(draft: draft, correction: "不能出去。")
+        let long = AssistanceReply(plans: [.ease, .quiet], card: card, movement: .stay)
+        let checked = try CheckedSuggestion(validating: fiveMinutes, reply: long, online: true)
+        XCTAssertEqual(checked.first, .quiet)
+        XCTAssertFalse(checked.conditions.offers.contains(.ease))
+    }
+
+    func testDecliningActivityRemovesStretchAndWalkingEvenWhenRankedFirst() throws {
+        for refusal in ["不想动", "不想活动", "不想走动", "不愿意运动", "不要原地舒展", "不想再伸展"] {
+            let request = AssistanceRequest(draft: draft, correction: "只剩一分钟，\(refusal)了。")
+            let reply = AssistanceReply(plans: [.ease, .quiet], card: card, need: .quiet,
+                                        movement: .stay, minutes: 1)
+            let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
+            XCTAssertEqual(result.first, .quiet, refusal)
+            XCTAssertEqual(result.conditions.offers, [.quiet, .view], refusal)
+            var incorrect = reply
+            incorrect.need = .stiff
+            assertRejected(.needMismatch, request, incorrect)
+        }
+    }
+
+    func testTaskContainingMovementWordsDoesNotVetoBreakActivity() throws {
+        let action = "不要动第 12 题的答案"
+        let note = "坐得有点僵。回来" + action + "。"
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: note))
+        let reply = AssistanceReply(plans: [.ease], card: ReturnCard(nextAction: action), need: .stiff)
+        let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(result.first, .ease)
+        XCTAssertEqual(result.card?.nextAction, action)
+    }
+
+    func testDiscardedReasonCannotSubstituteForEvidenceOrPermission() throws {
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: "头有点发沉。回来先检查请求。"))
+        let card = ReturnCard(nextAction: "先检查请求")
+        let plain = AssistanceReply(plans: [.quiet], card: card, reasonQuote: nil)
+        let accepted = try CheckedSuggestion(validating: request, reply: plain, online: true)
+        XCTAssertNil(accepted.reasonQuote)
+        XCTAssertEqual(accepted.card, card)
+        var candidate = plain
+        candidate.need = .tired
+        assertRejected(.needMismatch, request, candidate)
+        candidate = plain
+        candidate.movement = .walk
+        assertRejected(.movementMismatch, request, candidate)
+        candidate = plain
+        candidate.wantsGuide = true
+        assertRejected(.soundMismatch, request, candidate)
+    }
+
     func testEchoCannotBecomeAChangeOrHideExplicitTimeConflict() throws {
         let request = AssistanceRequest(draft: draft, correction: "还是刚才那个吧")
         let echo = AssistanceReply(plans: [.quiet], card: card, need: .stiff, minutes: 5)
@@ -124,7 +195,7 @@ final class SuggestionReviewTests: XCTestCase {
         assertRejected(.emptyCard, request, AssistanceReply(plans: [.quiet], card: ReturnCard()))
         assertRejected(.progressMismatch(.partialClause), request, AssistanceReply(
             plans: [.quiet], card: ReturnCard(progress: "看接口", nextAction: "先检查请求")))
-        assertRejected(.actionMismatch, request, AssistanceReply(
+        assertRejected(.actionMismatch(.partialClause), request, AssistanceReply(
             plans: [.quiet], card: ReturnCard(progress: "还没看接口", nextAction: "先检查")))
         assertRejected(.movementMismatch, request, AssistanceReply(plans: [.walk], card: original, movement: .walk))
         assertRejected(.soundMismatch, request, AssistanceReply(plans: [.guide], card: original, wantsGuide: true))
@@ -155,7 +226,7 @@ final class SuggestionReviewTests: XCTestCase {
             let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: "回来" + question))
             for value in [question, "回来" + question] {
                 let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: value))
-                assertRejected(.actionMismatch, request, reply)
+                assertRejected(.actionMismatch(.wrongRole), request, reply)
             }
         }
     }

@@ -7,8 +7,8 @@ provider=tongji
 case "${1:-}" in
     tongji|deepseek) provider=$1; shift ;;
 esac
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --check ) ]]; then
-    printf '用法 bash server/start.sh [tongji|deepseek] [--check]\n' >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --check && "$1" != --probe ) ]]; then
+    printf '用法 bash server/start.sh [tongji|deepseek] [--check|--probe]\n' >&2
     exit 1
 fi
 

@@ -34,6 +34,8 @@ struct RestDraft: Equatable {
     // Distinguish an explicit restriction from the same safe initial default.
     var movementChosen = false
     var soundChosen = false
+    // Keep a text veto separate from the selected state, e.g. stiff but unwilling to stretch.
+    var excludesStretch = false
 
     var hasNote: Bool {
         !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -47,7 +49,7 @@ struct RestDraft: Equatable {
         var plans: [RestPlan] = []
         if wantsGuide { plans.append(.guide) }
         if canLeave && wantsWalk { plans.append(.walk) }
-        if need == .stiff { plans.append(.ease) }
+        if need == .stiff && !excludesStretch { plans.append(.ease) }
         plans += [.quiet, .view]
         return plans.filter { $0.supports(minutes: minutes) }
     }

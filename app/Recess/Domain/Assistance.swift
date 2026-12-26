@@ -32,6 +32,8 @@ struct AssistanceReply: Equatable {
     var wantsGuide: Bool?
     var minutes: Int?
     var reasonQuote: String?
+    // Local evidence only. Not a field of the model response.
+    var excludesStretch = false
 }
 
 enum MovementIntent: String, Decodable { case stay, walk }
@@ -52,8 +54,12 @@ enum SuggestionRejection: Error, Equatable {
         case missing, outsideSource, partialClause, multipleClauses, wrongRole, conflictingFacts
     }
 
+    enum ActionIssue: String {
+        case missing, outsideSource, partialClause, multipleClauses, wrongRole
+    }
+
     case invalidPlans, noFeasiblePlan
-    case missingCard, emptyCard, progressMismatch(ProgressIssue), actionMismatch
+    case missingCard, emptyCard, progressMismatch(ProgressIssue), actionMismatch(ActionIssue)
     case durationMismatch, needMismatch, movementMismatch, soundMismatch
 
     #if DEBUG
@@ -195,9 +201,19 @@ struct CheckedSuggestion {
         }
         // Use only these verified options for ranking, never a model-supplied plan list.
         selected.note = ""
+        selected.excludesStretch = evidence.excludesStretch
         let offers = selected.offers
         if let supported = reply.plans.first(where: offers.contains) {
-            first = offers.contains(.guide) ? .guide : supported
+            if offers.contains(.guide) {
+                first = .guide
+            } else if isCorrection, request.draft.canLeave, request.draft.wantsWalk,
+                      evidence.movement == .stay, offers.contains(.ease) {
+                // A new seat restriction can rule out a requested walk while
+                // leaving a short, in-place stretch available for stiffness.
+                first = .ease
+            } else {
+                first = supported
+            }
         } else if !online && (!differences.isEmpty || evidence.movement == .stay || evidence.wantsGuide == false) {
             first = .quiet
         } else {

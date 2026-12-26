@@ -121,6 +121,36 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testTruncatedActionFallsBackAndClearsDiagnosisOnNextSend() async throws {
+        let note = "还没跑通第 17 组实验，稍后重试第 17 组。"
+        let card = ReturnCard(progress: "还没跑通第 17 组实验", nextAction: "重试第 17 组")
+        let provider = FixedResult(reply: AssistanceReply(plans: [.quiet], card: card))
+        let model = RestViewModel(store: store, cloud: provider)
+        model.draft = RestDraft(minutes: 3, note: note)
+        model.requestDeepSeek()
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await settle(model)
+        XCTAssertFalse(model.usingDeepSeek)
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertNil(model.returnCard)
+        XCTAssertEqual(model.draft.note, note)
+        #if DEBUG
+        XCTAssertEqual(model.lastReviewCode, "rejected.actionMismatch")
+        XCTAssertEqual(model.lastActionIssue, .partialClause)
+        XCTAssertNil(model.lastProgressIssue)
+        #endif
+
+        model.changeConditions()
+        model.draft.note = "还没跑通第 17 组实验，回来重试第 17 组。"
+        try await submitDraft(model)
+        XCTAssertEqual(model.returnCard, card)
+        #if DEBUG
+        XCTAssertEqual(model.lastReviewCode, "acceptedCard")
+        XCTAssertNil(model.lastActionIssue)
+        #endif
+    }
+
+    @MainActor
     func testFinalGuideSelectionRespectsExplicitRequestMuteAndUserSwap() async throws {
         let note = "我戴着耳机，想听一段放松引导。刚写好报告标题。"
         let card = ReturnCard(progress: "刚写好报告标题")
@@ -274,6 +304,72 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("私人内容"))
         }
         XCTAssertFalse(String(decoding: try Data(contentsOf: store.file), as: UTF8.self).contains("也不能出去"))
+    }
+
+    @MainActor
+    func testCorrectedWalkUsesOnlyLocalAlternativesAndKeepsManualCard() async throws {
+        let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: "接着看教材第 42 页图 3 下面那段"),
+                                    movement: .stay, minutes: 1, reasonQuote: "也不能出去了")
+        let model = RestViewModel(store: store, cloud: RecordingCloud(correctionReply: reply))
+        model.draft = sample
+        try await submitDraft(model)
+        XCTAssertEqual(model.plan, .walk)
+        model.editCard(readingCard)
+        model.correct("只剩一分钟，也不能出去了。")
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await settle(model)
+        XCTAssertTrue(model.usingDeepSeek)
+        XCTAssertNil(model.reasonQuote)
+        for expected in [RestPlan.ease, .quiet, .view] {
+            XCTAssertEqual(model.plan, expected)
+            XCTAssertEqual(model.returnCard, readingCard)
+            model.swap()
+        }
+        XCTAssertEqual(model.plan, .ease)
+        model.start()
+        XCTAssertEqual(model.session?.plan, .ease)
+        XCTAssertEqual(model.session?.minutes, 1)
+        XCTAssertEqual(model.session?.card, readingCard)
+        XCTAssertEqual(model.session?.note, sample.note)
+    }
+
+    @MainActor
+    func testActivityVetoOverridesStiffSelectionUntilNoteChanges() async throws {
+        let model = RestViewModel(store: store, cloud: RecordingCloud())
+        model.draft = RestDraft(minutes: 3, need: .stiff, note: "坐得有点僵，但现在不想活动。")
+        try await submitDraft(model)
+        XCTAssertEqual(model.conditions.need, .stiff)
+        XCTAssertEqual(model.conditions.offers, [.quiet, .view])
+        model.correct("改成一分钟。")
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await settle(model)
+        XCTAssertTrue(model.usingDeepSeek)
+        XCTAssertEqual(model.plan, .quiet)
+        model.swap()
+        XCTAssertEqual(model.plan, .view)
+        model.swap()
+        XCTAssertEqual(model.plan, .quiet)
+        model.changeConditions()
+        model.editNote("现在想原地舒展。")
+        try await submitDraft(model)
+        XCTAssertEqual(model.plan, .ease)
+        model.editNote("")
+        XCTAssertTrue(model.conditions.offers.contains(.ease))
+    }
+
+    @MainActor
+    func testRefusalOfActivitySurvivesDurationReselection() async throws {
+        let model = RestViewModel(store: store, cloud: RecordingCloud())
+        model.draft = sample
+        try await submitDraft(model)
+        model.editCard(readingCard)
+        model.correct("只剩两分钟，不想活动了。")
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        XCTAssertEqual(model.page, .home)
+        model.draft.minutes = 3
+        try await submitDraft(model)
+        XCTAssertEqual(model.conditions.offers, [.quiet, .view])
+        XCTAssertEqual(model.returnCard, readingCard)
     }
 
     @MainActor

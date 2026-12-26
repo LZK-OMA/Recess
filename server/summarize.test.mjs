@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const cli = fileURLToPath(new URL('./summarize.mjs', import.meta.url));
+const run = input => spawnSync(process.execPath, [cli], { input, encoding: 'utf8' });
+const line = changes => '[relay.timing] ' + JSON.stringify({
+  outcome: 'ok', timeoutMs: 2800, connection: 'new', last: 'checked', reasonDropped: false,
+  sentMs: 20, headersMs: 520, bodyMs: 523, checkedMs: 525, totalMs: 526, ...changes
+});
+const timeout = {
+  outcome: 'timeout', last: 'sent', sentMs: 10, headersMs: null, bodyMs: null, checkedMs: null, totalMs: 2800
+};
+
+function summary(...lines) {
+  const { status, stderr, stdout } = run(lines.join('\r\n'));
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, '');
+  return stdout;
+}
+
+test('serial outcomes, streaks and stage deltas include only observed endpoints', () => {
+  const output = summary(
+    line({ reasonDropped: true, note: 'private-content' }),
+    line(timeout), '[relay.upstream_timeout] private-content',
+    line({ ...timeout, last: 'headers', headersMs: 210, connection: 'reused' }),
+    line({ ...timeout, last: 'start', sentMs: null, connection: 'unknown', outcome: 'cancelled' }),
+    line(timeout), line({ ...timeout, outcome: 'failed' })
+  );
+  assert.match(output, /ok 1\/6 .*timeout 3\/6 \(50.0%\).*failed 1\/6 .*cancelled 1\/6/);
+  assert.match(output, /new 4\/6 .*reused 1\/6 .*unknown 1\/6/);
+  assert.match(output, /各类连接超时率 new 2\/4 .*reused 1\/1 .*unknown 0\/1/);
+  assert.match(output, /最长连续超时 2 次/);
+  assert.match(output, /sent 2\/3 .*headers 1\/3/);
+  assert.match(output, /start→sent n=5 p50=10 p95=20/);
+  assert.match(output, /sent→headers n=2 p50=200 p95=500/);
+  assert.match(output, /headers→body n=1 p50=3 p95=3/);
+  assert.match(output, /body→checked n=1 p50=2 p95=2/);
+  assert.match(output, /丢弃可选理由 1\/6/);
+  assert.doesNotMatch(output, /private-content|note|relay\.upstream_timeout/);
+});
+
+test('different wait windows do not merge streaks and late successes require more than 3000 ms', () => {
+  const output = summary(
+    line(timeout),
+    line({ timeoutMs: 5000, sentMs: null, checkedMs: 3000, totalMs: 3000 }),
+    line({ timeoutMs: 5000, sentMs: null, checkedMs: 3001, totalMs: 3001 }),
+    line({ ...timeout, timeoutMs: 5000, last: 'start', sentMs: null, totalMs: 5000 }),
+    line(timeout)
+  );
+  const [short, long] = output.split('代理等待窗口 5000 ms');
+  assert.match(short, /2800 ms，共 2 次/);
+  assert.match(short, /最长连续超时 1 次/);
+  assert.match(short, /占全部 0\/2 .*占 ok 0\/0/);
+  assert.match(long, /占全部 1\/3 \(33.3%\).*占 ok 1\/2 \(50.0%\)/);
+  assert.match(long, /sent→headers n=0/);
+  assert.match(long, /headers→body n=2 p50=3 p95=3/);
+  assert.match(long, /start 1\/1/);
+});
+
+test('nearest rank includes zero-length stages', () => {
+  const output = summary(...Array.from({ length: 20 }, (_, sentMs) => line({ sentMs })));
+  assert.match(output, /start→sent n=20 p50=9 p95=18/);
+});
+
+test('empty, malformed or inconsistent input never yields a partial report or echoes data', () => {
+  for (const invalid of [
+    '[relay.timing] private-content', line({ outcome: 'private-content' }), line({ connection: 'private-content' }),
+    line({ last: 'sent' }), line({ headersMs: -1 }), line({ headersMs: null }), line({ sentMs: 521 }),
+    line({ totalMs: 523 }), line({ timeoutMs: 'private-content' }), line({ reasonDropped: null })
+  ]) {
+    const result = run(line({}) + '\n' + invalid);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /第 2 行/);
+    assert.doesNotMatch(result.stderr, /private-content/);
+  }
+  const empty = run('private-content');
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /未找到/);
+  assert.doesNotMatch(empty.stderr, /private-content/);
+});

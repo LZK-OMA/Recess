@@ -1,3 +1,6 @@
+import https from 'node:https';
+import { Readable } from 'node:stream';
+
 // The Mac operator selects the destination. Neither the iOS request nor the
 // model output may choose a URL, a credential or a second provider to retry.
 const tongji = Object.freeze({
@@ -39,7 +42,28 @@ export function statusError(status) {
   return new ProviderError('HTTP ' + status + ' · ' + (hints[status] ?? '上游请求失败。'));
 }
 
-export async function readJSON(stream, limit) {
+// Share idle TLS connections between the optional model check and later
+// authorized calls to the same origin. Never pre-send, redirect or retry a POST.
+const pool = new https.Agent({ keepAlive: true, timeout: 25_000, maxFreeSockets: 2 });
+
+export function requestUpstream(url, { method, headers, signal, body }, onSent) {
+  return new Promise((resolve, reject) => {
+    const request = https.request(url, {
+      agent: pool, method, signal,
+      headers: { ...headers, 'Accept-Encoding': 'identity',
+        ...(body === undefined ? {} : { 'Content-Length': Buffer.byteLength(body) }) }
+    }, response => {
+      const status = response.statusCode;
+      resolve({ ok: status >= 200 && status < 300, status, body: Readable.toWeb(response) });
+    });
+    request.once('error', reject);
+    // 'finish' means handed off to the OS, not acknowledged by the gateway.
+    if (onSent) request.once('finish', () => onSent(request.reusedSocket));
+    request.end(body);
+  });
+}
+
+export async function readJSON(stream, limit, onRead) {
   const chunks = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -47,6 +71,7 @@ export async function readJSON(stream, limit) {
     if (size > limit) throw new TooLarge();
     chunks.push(chunk);
   }
+  onRead?.();
   const bytes = Buffer.concat(chunks, size);
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
@@ -55,7 +80,7 @@ export class TooLarge extends Error {}
 
 // Opt-in diagnostic: check the exact advertised model ID without generating
 // text or using a student's note. This does not prove a completion will work.
-export async function checkModel(provider, apiKey, fetchImpl = fetch) {
+export async function checkModel(provider, apiKey, fetchImpl = requestUpstream) {
   validateKey(provider, apiKey);
   const signal = AbortSignal.timeout(8000);
   try {

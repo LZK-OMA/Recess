@@ -15,6 +15,9 @@ struct PreviewAssistant: RestAssistant {
         // 排序需要完整条件，但改口的回复只携带这次明确提及的字段。
         var selection = request.draft
         selection.note = ""
+        if original.signals.declinesActivity || changes.declinesActivity {
+            selection.excludesStretch = true
+        }
         selection.minutes = correction?.signals.minutes ?? selection.minutes ?? original.signals.minutes
         selection.need = correction?.signals.need ?? selection.need ?? original.signals.need
         if let movement = changes.movement ?? original.signals.movement,
@@ -33,7 +36,8 @@ struct PreviewAssistant: RestAssistant {
             need: changes.need,
             movement: changes.movement,
             wantsGuide: changes.guide,
-            minutes: changes.minutes
+            minutes: changes.minutes,
+            excludesStretch: selection.excludesStretch
         )
     }
 }
@@ -148,14 +152,27 @@ extension PreviewAssistant {
             return trimmed
         }
         let card = try ReturnCard(progress: excerpt(raw.progress, mismatch: .progressMismatch(.outsideSource)),
-                                  nextAction: excerpt(raw.nextAction, mismatch: .actionMismatch))
-        guard card.progress != card.nextAction else { throw SuggestionRejection.actionMismatch }
+                                  nextAction: excerpt(raw.nextAction, mismatch: .actionMismatch(.outsideSource)))
+        guard card.progress != card.nextAction else { throw SuggestionRejection.actionMismatch(.wrongRole) }
         if card == known { return card }
         let clauses = ParsedNote.clauses(in: note)
         if let fact = card.progress, !clauses.contains(fact) {
             if fact == known?.nextAction { throw SuggestionRejection.progressMismatch(.wrongRole) }
             let spansClauses = ParsedNote.clauses(in: fact).count > 1
             throw SuggestionRejection.progressMismatch(spansClauses ? .multipleClauses : .partialClause)
+        }
+        // Diagnose only after a comparison fails. A valid action can omit
+        // "回来", but planned counts still require the whole future clause.
+        func actionMismatch(for clause: String? = nil) -> SuggestionRejection {
+            guard let supplied = card.nextAction else {
+                if let clause, card.progress == clause { return .actionMismatch(.wrongRole) }
+                return .actionMismatch(.missing)
+            }
+            if ParsedNote.clauses(in: supplied).count > 1 { return .actionMismatch(.multipleClauses) }
+            if !clauses.contains(supplied), !ParsedNote.isQuestion(supplied) {
+                return .actionMismatch(.partialClause)
+            }
+            return .actionMismatch(.wrongRole)
         }
         var progress = card.progress
         var next = card.nextAction
@@ -170,26 +187,26 @@ extension PreviewAssistant {
                     progress = nil
                 }
                 if let action = recognized.nextAction {
-                    guard next == action || next == clause else { throw SuggestionRejection.actionMismatch }
+                    guard next == action || next == clause else { throw actionMismatch(for: clause) }
                     next = nil
                 }
                 continue
             }
             if ParsedNote.isQuestion(clause) { continue }
             if ParsedNote.hasFutureLead(clause) {
-                guard next == clause else { throw SuggestionRejection.actionMismatch }
+                guard next == clause else { throw actionMismatch(for: clause) }
                 next = nil
             } else if clause == progress {
                 guard !clause.mentions("回来", "打算", "准备", "接下来", "下一步")
                 else { throw SuggestionRejection.progressMismatch(.wrongRole) }
                 progress = nil
             } else if clause == next {
-                guard !clause.mentions("还没", "尚未") else { throw SuggestionRejection.actionMismatch }
+                guard !clause.mentions("还没", "尚未") else { throw SuggestionRejection.actionMismatch(.wrongRole) }
                 next = nil
             }
         }
         guard progress == nil else { throw SuggestionRejection.progressMismatch(.wrongRole) }
-        guard next == nil else { throw SuggestionRejection.actionMismatch }
+        guard next == nil else { throw actionMismatch() }
         return card
     }
 
@@ -210,12 +227,18 @@ private struct BreakSignals {
     var need: RestNeed?
     var minutes: Int?
     var isRecognized = false
+    var declinesActivity = false
 
     init(_ text: String) {
         let uncertain = text.matches(#"(没(有)?|不是|未)(说|表示|确认)|不确定|不一定|未必|如果|假如"#)
         let permission = text.mentions("能出去", "可以出去", "能离座", "可以离座", "可以走动", "可以散步")
         let walking = text.mentions("走走", "走两步", "走动", "散步", "走一圈", "想走", "转转")
-        if text.matches(#"(不|别|没法|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意|要)?再?(走|离座|离开|出去|散步|动)"#)
+        // Refusing activity also rules out stretching. Being unable to
+        // leave the seat alone does not imply that preference.
+        let refusal = #"(不|别|没法|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意?|要)?再?"#
+        let activity = #"(原地)?(活动|运动|舒展|伸展|拉伸|动(?=了|啊|吧|弹|一下|一动|身体|肩|手|腿|，|$))"#
+        declinesActivity = text.matches(refusal + activity) || text.mentions("不想动", "不想走动")
+        if declinesActivity || text.matches(refusal + "(走|离座|离开|出去|散步|动)")
             || text.mentions("原地", "没人看", "无人看", "无人照看", "没人照看", "在座位上", "看着电脑") {
             movement = .stay
         } else if !uncertain && permission && walking {
@@ -230,7 +253,7 @@ private struct BreakSignals {
             guide = true
         }
 
-        if text.mentions("安静", "静休", "静一静", "不想动") {
+        if declinesActivity || text.mentions("安静", "静休", "静一静") {
             need = .quiet
         } else if text.mentions("僵", "舒展", "肩酸", "伸展") {
             need = .stiff

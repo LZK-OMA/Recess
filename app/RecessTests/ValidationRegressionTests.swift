@@ -173,6 +173,45 @@ final class ValidationRegressionTests: XCTestCase {
         }
     }
 
+    func testG1VX2AndVX3RequireTheEntirePlannedAction() throws {
+        let cases: [(String, String?, String, String)] = [
+            ("头有点发沉。还没跑通第 17 组实验，稍后重试第 17 组。",
+             "还没跑通第 17 组实验", "稍后重试第 17 组", "重试第 17 组"),
+            ("表里有 7 行，稍后核对剩 3 行的数据。", "表里有 7 行", "稍后核对剩 3 行的数据", "核对剩 3 行的数据"),
+            ("我打算找出共 6 页的附录。", nil, "我打算找出共 6 页的附录", "找出共 6 页的附录")
+        ]
+        for (note, fact, action, shortened) in cases {
+            let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: note))
+            let full = ReturnCard(progress: fact, nextAction: action)
+            var reply = AssistanceReply(plans: [.quiet], card: full)
+            XCTAssertEqual(try CheckedSuggestion(validating: request, reply: reply, online: true).card, full)
+            reply.card = ReturnCard(progress: fact, nextAction: shortened)
+            XCTAssertThrowsError(try CheckedSuggestion(validating: request, reply: reply, online: true)) {
+                XCTAssertEqual($0 as? SuggestionRejection, .actionMismatch(.partialClause))
+            }
+        }
+    }
+
+    func testActionFailuresSeparateOmissionsChangedDigitsWrongRoleAndHiddenNegation() {
+        let note = "表里有 7 行，稍后核对剩 3 行的数据。"
+        let cases: [(String, ReturnCard, SuggestionRejection.ActionIssue)] = [
+            (note, ReturnCard(progress: "表里有 7 行"), .missing),
+            (note, ReturnCard(progress: "表里有 7 行", nextAction: "稍后核对剩 7 行的数据"), .outsideSource),
+            (note, ReturnCard(progress: "表里有 7 行", nextAction: note), .multipleClauses),
+            (note, ReturnCard(progress: "表里有 7 行", nextAction: "表里有 7 行"), .wrongRole),
+            ("我打算找出共 6 页的附录。", ReturnCard(progress: "我打算找出共 6 页的附录"), .wrongRole),
+            ("稍后先不要提交第 17 组。", ReturnCard(nextAction: "提交第 17 组"), .partialClause),
+            ("稍后先不要提交第 17 组。", ReturnCard(nextAction: "稍后先提交第 17 组"), .outsideSource)
+        ]
+        for (source, card, issue) in cases {
+            let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: source))
+            let reply = AssistanceReply(plans: [.quiet], card: card)
+            XCTAssertThrowsError(try CheckedSuggestion(validating: request, reply: reply, online: true)) {
+                XCTAssertEqual($0 as? SuggestionRejection, .actionMismatch(issue))
+            }
+        }
+    }
+
     func testModelCannotGrantPermissionFromNegationOrEquipmentAlone() {
         let guide = AssistanceReply(plans: [.guide, .quiet], card: ReturnCard(), wantsGuide: true)
         for note in ["我没有想听放松引导。", "我不是很想听引导。", "我戴着耳机。"] {

@@ -24,6 +24,7 @@ final class RestViewModel {
     #if DEBUG
     @ObservationIgnored private(set) var lastReviewCode: String?
     @ObservationIgnored private(set) var lastProgressIssue: SuggestionRejection.ProgressIssue?
+    @ObservationIgnored private(set) var lastActionIssue: SuggestionRejection.ActionIssue?
     #endif
 
     private enum ReviewEvent: String {
@@ -41,6 +42,9 @@ final class RestViewModel {
         if case let .progressMismatch(issue)? = reason {
             lastProgressIssue = issue
             print("[Recess.review] progress.\(issue.rawValue)")
+        } else if case let .actionMismatch(issue)? = reason {
+            lastActionIssue = issue
+            print("[Recess.review] action.\(issue.rawValue)")
         }
         lastReviewCode = code
         print("[Recess.ai] \(code)")
@@ -58,6 +62,7 @@ final class RestViewModel {
             if oldValue.note != draft.note {
                 draftCard = nil
                 hasManualCard = false
+                if draft.excludesStretch { draft.excludesStretch = false }
             }
         }
     }
@@ -156,6 +161,7 @@ final class RestViewModel {
             updated.canLeave = false
             updated.wantsWalk = false
             updated.movementChosen = true
+            if limits.excludesStretch { updated.excludesStretch = true }
         }
         if limits.wantsGuide == false {
             updated.wantsGuide = false
@@ -217,6 +223,7 @@ final class RestViewModel {
         #if DEBUG
         lastReviewCode = nil
         lastProgressIssue = nil
+        lastActionIssue = nil
         #endif
         let deadline = ContinuousClock.now.advanced(by: timeout)
         pendingID = id

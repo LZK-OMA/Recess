@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { instruction, replyIssue, validInput } from './contract.mjs';
-import { providerFor, ProviderError, readJSON, statusError, TooLarge, validateKey } from './provider.mjs';
+import { providerFor, ProviderError, readJSON, requestUpstream, statusError, TooLarge, validateKey } from './provider.mjs';
 
 const requestLimit = 8192;
 const responseLimit = 65536;
@@ -20,7 +20,7 @@ function rejected(code) {
   return new ProviderError('[relay.' + code + '] 模型回复未通过代理校验。');
 }
 
-async function complete(input, provider, apiKey, fetchImpl, signal) {
+async function complete(input, provider, apiKey, fetchImpl, signal, mark) {
   const options = provider.name === 'tongji'
     ? { reasoning_effort: 'none' }
     : { thinking: { type: 'disabled' }, response_format: { type: 'json_object' } };
@@ -39,7 +39,9 @@ async function complete(input, provider, apiKey, fetchImpl, signal) {
         { role: 'user', content: JSON.stringify(input) }
       ]
     })
-  });
+  }, reused => mark('sent', reused));
+  signal.throwIfAborted();
+  mark('headers');
   if (!response.ok) {
     await response.body?.cancel();
     throw statusError(response.status);
@@ -47,7 +49,7 @@ async function complete(input, provider, apiKey, fetchImpl, signal) {
   // Both JSON layers may contain private content, including in parser errors.
   let envelope;
   try {
-    envelope = await readJSON(response.body, responseLimit);
+    envelope = await readJSON(response.body, responseLimit, () => mark('body'));
   } catch (error) {
     throw rejected(error instanceof TooLarge ? 'response_size' : 'envelope_json');
   }
@@ -63,15 +65,75 @@ async function complete(input, provider, apiKey, fetchImpl, signal) {
   } catch {
     throw rejected('content_json');
   }
-  const issue = replyIssue(reply, input);
+  let issue = replyIssue(reply, input);
+  const reasonDropped = issue === 'reason_excerpt';
+  if (reasonDropped) {
+    reply = { ...reply, reasonQuote: null };
+    issue = replyIssue(reply, input);
+  }
+  mark('checked');
   if (issue) throw rejected(issue);
-  return reply;
+  return { reply, reasonDropped };
 }
 
-export function createRelay({ apiKey, providerName = 'tongji', fetchImpl = fetch,
-                              timeoutMs = 2800, onFailure = () => {} }) {
+export function createCompletion({ apiKey, providerName = 'tongji', fetchImpl = requestUpstream,
+                                   timeoutMs = 2800, onFailure = () => {}, onTiming = () => {} }) {
   const provider = providerFor(providerName);
   validateKey(provider, apiKey);
+  return async (input, client) => {
+    if (!validInput(input) || Buffer.byteLength(JSON.stringify(input)) > requestLimit) {
+      return { status: 400, body: { error: 'invalid_request' } };
+    }
+    if (client.aborted) return;
+    const start = performance.now();
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([client, deadline]);
+    const timing = {
+      outcome: 'failed', timeoutMs, connection: 'unknown', last: 'start',
+      sentMs: null, headersMs: null, bodyMs: null, checkedMs: null, reasonDropped: false
+    };
+    function mark(stage, reused) {
+      if (signal.aborted || (stage === 'sent' && timing.last !== 'start')) return;
+      if (stage === 'sent') timing.connection = reused ? 'reused' : 'new';
+      timing.last = stage;
+      timing[stage + 'Ms'] = Math.round(performance.now() - start);
+    }
+    // A stalled transport must not hold the client open even if it ignores
+    // cancellation. No part of an incomplete or late reply is forwarded.
+    const stopped = Promise.withResolvers();
+    const abort = () => stopped.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const { reply, reasonDropped } = await Promise.race([
+        complete(input, provider, apiKey, fetchImpl, signal, mark), stopped.promise
+      ]);
+      signal.throwIfAborted();
+      if (performance.now() - start >= timeoutMs) throw new Error('deadline');
+      timing.outcome = 'ok';
+      timing.reasonDropped = reasonDropped;
+      return { status: 200, body: reply };
+    } catch (error) {
+      // Never log or forward a provider exception, the request body or a key.
+      if (client.aborted) {
+        timing.outcome = 'cancelled';
+        return;
+      }
+      if (deadline.aborted || performance.now() - start >= timeoutMs) {
+        timing.outcome = 'timeout';
+        onFailure('[relay.upstream_timeout] 等待模型回复超时，已取消本次请求。');
+        return { status: 504, body: { error: 'timeout' } };
+      }
+      onFailure(error instanceof ProviderError ? error.message : '无法连接模型服务，请检查网络和平台状态。');
+      return { status: 502, body: { error: 'upstream_failed' } };
+    } finally {
+      signal.removeEventListener('abort', abort);
+      onTiming({ ...timing, totalMs: Math.round(performance.now() - start) });
+    }
+  };
+}
+
+export function createRelay(options) {
+  const run = createCompletion(options);
   const server = createServer({
     headersTimeout: 3000, requestTimeout: 5000, connectionsCheckingInterval: 1000
   }, async (req, res) => {
@@ -95,27 +157,12 @@ export function createRelay({ apiKey, providerName = 'tongji', fetchImpl = fetch
     } catch (error) {
       return send(res, error instanceof TooLarge ? 413 : 400, { error: 'invalid_request' });
     }
-    if (!validInput(input)) return send(res, 400, { error: 'invalid_request' });
     if (res.destroyed) return;
 
     const client = new AbortController();
     res.once('close', () => client.abort());
-    const deadline = AbortSignal.timeout(timeoutMs);
-    const signal = AbortSignal.any([client.signal, deadline]);
-    try {
-      const reply = await complete(input, provider, apiKey, fetchImpl, signal);
-      signal.throwIfAborted();
-      return send(res, 200, reply);
-    } catch (error) {
-      // Never log or forward a provider exception, the request body or a key.
-      if (client.signal.aborted) return;
-      if (deadline.aborted) {
-        onFailure('[relay.upstream_timeout] 等待模型回复超时，已取消本次请求。');
-        return send(res, 504, { error: 'timeout' });
-      }
-      onFailure(error instanceof ProviderError ? error.message : '无法连接模型服务，请检查网络和平台状态。');
-    }
-    send(res, 502, { error: 'upstream_failed' });
+    const response = await run(input, client.signal);
+    if (response) send(res, response.status, response.body);
   });
   server.maxConnections = 8;
   return server;
