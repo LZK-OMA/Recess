@@ -205,6 +205,61 @@ final class SuggestionReviewTests: XCTestCase {
         assertRejected(.noFeasiblePlan, restricted, AssistanceReply(plans: [.walk], card: ReturnCard()))
     }
 
+    func testSampleBNeedsAFeasibleCandidateEvenWithAnExactNegatedProgress() throws {
+        let note = "脑子有点累，想出去走走，可电脑没人看。还没看接口，回来先检查请求。"
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, scene: .library, note: note))
+        let original = ReturnCard(progress: "还没看接口", nextAction: "先检查请求")
+        var reply = AssistanceReply(plans: [.walk, .quiet], card: original, need: .tired,
+                                    movement: .stay, reasonQuote: "想出去走走")
+        let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(result.first, .quiet)
+        XCTAssertEqual(result.card, original)
+        XCTAssertEqual(result.conditions.offers, [.quiet, .view])
+        XCTAssertNil(result.reasonQuote)
+
+        // These are valid plan IDs, but none fits this user's current conditions.
+        let infeasible: [[RestPlan]] = [[.walk], [.guide], [.ease], [.walk, .guide]]
+        for plans in infeasible {
+            reply.plans = plans
+            assertRejected(.noFeasiblePlan, request, reply)
+        }
+        reply.plans = [.quiet]
+        reply.card = ReturnCard(progress: "看接口", nextAction: "先检查请求")
+        assertRejected(.progressMismatch(.partialClause), request, reply)
+    }
+
+    func testSamplesAEKeepTheComputerRestrictionRegardlessOfClauseOrderOrModelPreference() throws {
+        let card = ReturnCard(progress: "接口有 10 条", nextAction: "看看筛完剩几条")
+        for phrase in ["想出去走走，可电脑没人看", "电脑没人看，可我想出去走走",
+                       "能出去走走，但电脑没人看", "电脑没人看，虽然能出去走走"] {
+            let note = "脑子有点累，\(phrase)。接口有 10 条，回来看看筛完剩几条。"
+            let draft = RestDraft(minutes: 3, scene: .library, canLeave: true, wantsWalk: true,
+                                  note: note, movementChosen: true)
+            let request = AssistanceRequest(draft: draft)
+            var reply = AssistanceReply(plans: [.walk, .quiet], card: card, movement: .walk)
+            let checked = try CheckedSuggestion(validating: request, reply: reply, online: true)
+            XCTAssertEqual(checked.first, .quiet)
+            XCTAssertEqual(checked.card, card)
+            XCTAssertEqual(checked.conditions.need, .tired)
+            XCTAssertFalse(checked.conditions.canLeave)
+            XCTAssertFalse(checked.conditions.wantsWalk)
+            XCTAssertFalse(checked.conditions.wantsGuide)
+            XCTAssertEqual(checked.conditions.offers, [.quiet, .view])
+            reply.plans = [.walk]
+            assertRejected(.noFeasiblePlan, request, reply)
+            reply.plans = [.guide, .quiet]
+            reply.wantsGuide = true
+            assertRejected(.soundMismatch, request, reply)
+        }
+
+        let allowed = "脑子有点累，电脑有人照看，能出去走走。接口有 10 条，回来看看筛完剩几条。"
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, scene: .library, note: allowed))
+        let walk = AssistanceReply(plans: [.walk, .quiet], card: card, movement: .walk)
+        let result = try CheckedSuggestion(validating: request, reply: walk, online: true)
+        XCTAssertEqual(result.first, .walk)
+        XCTAssertEqual(result.card, card)
+    }
+
     func testDenyingOrQuestioningPermissionCannotAuthorizeEitherChannel() {
         let cases: [(String, AssistanceReply)] = [
             ("我没说可以出去走走。", AssistanceReply(plans: [.walk], card: ReturnCard(), movement: .walk)),

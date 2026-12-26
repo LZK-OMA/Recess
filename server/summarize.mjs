@@ -1,5 +1,7 @@
 // One serial relay or Debug App session on stdin. Keep only counts and timings.
 import { createInterface } from 'node:readline';
+import { isRelayRejection } from './contract.mjs';
+import { probeFromTiming } from './probe.mjs';
 
 const prefix = '[relay.timing]';
 const outcomes = ['ok', 'timeout', 'failed', 'cancelled'];
@@ -17,6 +19,10 @@ function parseTiming(text) {
       !millis(row.timeoutMs) || !row.timeoutMs || !millis(row.totalMs) ||
       typeof row.reasonDropped !== 'boolean' || last < 0 ||
       (row.outcome === 'ok' && row.last !== 'checked')) throw new Error();
+  if (row.issue !== undefined || row.detail !== undefined) {
+    if (row.outcome !== 'failed' || !isRelayRejection(row.issue, row.detail) ||
+        (row.detail !== undefined && row.last !== 'checked')) throw new Error();
+  }
 
   const times = [0, row.sentMs, row.headersMs, row.bodyMs, row.checkedMs];
   let previous = 0;
@@ -31,7 +37,9 @@ function parseTiming(text) {
       previous = time;
     }
   }
-  return { row, times };
+  const experiment = probeFromTiming(row);
+  const control = experiment && experiment.id + ' ' + (experiment.variant ?? 'CURRENT');
+  return { row, times, control };
 }
 
 function newGroup() {
@@ -40,7 +48,7 @@ function newGroup() {
     outcomes: counts(outcomes), connections: counts(connections),
     timeoutAt: counts(stages), timeoutByConnection: counts(connections),
     headersByConnection: Object.fromEntries(connections.map(key => [key, []])),
-    gaps: new Map(),
+    gaps: new Map(), rejections: new Map(), controls: new Map(),
     deltas: stages.slice(1).map(() => []), totals: [], okTotals: []
   };
 }
@@ -59,6 +67,10 @@ const breakdown = (counts, total) =>
 function report(timeoutMs, g) {
   console.log(`\n代理等待窗口 ${timeoutMs} ms，共 ${g.n} 次`);
   console.log('结果', breakdown(g.outcomes, g.n));
+  for (const [code, n] of g.rejections) console.log('代理拒绝', code, share(n, g.n));
+  for (const [label, c] of g.controls) {
+    console.log('独立实验', label, breakdown(c.outcomes, c.n), 'sent→headers (ms)', percentiles(c.headers));
+  }
   console.log('连接', breakdown(g.connections, g.n));
   console.log(`最长连续超时 ${g.longest} 次`);
   if (g.outcomes.timeout) {
@@ -93,6 +105,7 @@ async function main() {
   }
   const groups = new Map();
   const app = { analyze: [], terminal: [], localVisible: [] };
+  const visibilityDelays = [];
   let sends = 0, lastStage, lastMs;
   let line = 0, streak = 0, previous;
   for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
@@ -110,6 +123,7 @@ async function main() {
       }
       if (stage === 'send') sends++;
       else app[stage].push(ms);
+      if (stage === 'localVisible') visibilityDelays.push(ms - lastMs);
       lastStage = stage;
       lastMs = ms;
       continue;
@@ -121,11 +135,22 @@ async function main() {
     } catch {
       return fail(`第 ${line} 行 [relay.timing] 格式或阶段时间无效，未生成统计。`);
     }
-    const { row, times } = sample;
+    const { row, times, control } = sample;
     if (!groups.has(row.timeoutMs)) groups.set(row.timeoutMs, newGroup());
     const g = groups.get(row.timeoutMs);
     g.n++;
     g.outcomes[row.outcome]++;
+    if (row.issue) {
+      const code = row.detail ? row.issue + '.' + row.detail : row.issue;
+      g.rejections.set(code, (g.rejections.get(code) ?? 0) + 1);
+    }
+    if (control) {
+      if (!g.controls.has(control)) g.controls.set(control, { n: 0, outcomes: counts(outcomes), headers: [] });
+      const c = g.controls.get(control);
+      c.n++;
+      c.outcomes[row.outcome]++;
+      if (row.headersMs !== null) c.headers.push(row.headersMs - row.sentMs);
+    }
     g.connections[row.connection]++;
     if (row.gap !== undefined) {
       if (!g.gaps.has(row.gap)) g.gaps.set(row.gap, { n: 0, reused: 0, timeout: 0 });
@@ -146,8 +171,8 @@ async function main() {
       g.okTotals.push(row.totalMs);
       if (row.totalMs > 3000) g.late++;
     }
-    // Switching the wait window interrupts a run of consecutive timeouts.
-    if (row.timeoutMs !== previous || row.outcome !== 'timeout') streak = 0;
+    // The first request of a new process also starts a new run.
+    if (row.gap === 'first' || row.timeoutMs !== previous || row.outcome !== 'timeout') streak = 0;
     previous = row.timeoutMs;
     if (row.outcome === 'timeout') {
       g.timeoutAt[row.last]++;
@@ -161,6 +186,7 @@ async function main() {
     for (const [stage, values] of Object.entries(app)) {
       console.log(`send→${stage} (ms)`, percentiles(values));
     }
+    console.log('terminal→localVisible (ms)', percentiles(visibilityDelays));
     console.log('本地方案超过 3 秒才可见（仅已观测）',
       share(app.localVisible.filter(ms => ms > 3000).length, app.localVisible.length));
   }

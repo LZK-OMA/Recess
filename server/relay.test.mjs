@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { Agent, createServer, request } from 'node:http';
 import https from 'node:https';
 import { test } from 'node:test';
-import { instruction, instructionFor, replyIssue, validInput, validReply } from './contract.mjs';
+import { instruction, instructionFor, isRelayRejection, replyIssue, validInput, validReply } from './contract.mjs';
 import { checkModel, providerFor, requestUpstream } from './provider.mjs';
 import { createRelay, intervalGroup } from './relay.mjs';
 
@@ -169,9 +169,10 @@ test('prompt demonstrates the eight fields with evidence independent of selected
   assert.match(instruction, /换行/u);
 });
 
-test('prompt keeps known counts separate from planned checks and honors a feasible guide request', () => {
-  const prompt = instructionFor({ note: '数据有 8 条，回来核对剩几条。' });
-  assert.equal(instructionFor({ note: '我想听一段引导。' }), prompt);
+test('only the affirmative guide example recommends sound, independently of known counts', () => {
+  const prompt = instructionFor({ note: '我想听一段引导。' });
+  assert.notEqual(instructionFor({ note: '数据有 8 条，回来核对剩几条。' }), prompt);
+  assert.notEqual(instructionFor({ note: '不想听一段引导。' }), prompt);
   const example = JSON.parse(prompt.match(/^输入示例 (.+)$/mu)[1]);
   const output = JSON.parse(prompt.match(/^输出示例 (.+)$/mu)[1]);
   assert.equal(validInput(example), true);
@@ -183,18 +184,63 @@ test('prompt keeps known counts separate from planned checks and honors a feasib
   assert.equal(output.minutes, null);
   assert.equal(output.movement, null);
   assert.match(output.reasonQuote, /想听.*引导/u);
-  assert.match(output.progress, /有 \d+ 行/u);
-  assert.match(output.nextAction, /核对.*几行/u);
-  assert.equal(example.note, output.reasonQuote + '。' + output.progress + '，回来' + output.nextAction + '。');
+  assert.equal(output.nextAction, null);
+  assert.equal(example.note, output.reasonQuote + '。' + output.progress + '。');
   assert.match(instruction, /手选静音[^。]*优先/u);
   assert.match(instruction, /新时长[^。]*minutes[^。]*movement[^。]*stay/u);
   assert.match(instruction, /纯问句/u);
+});
+
+test('counts, restrictions and negated progress are independent of the chosen break and local history', async t => {
+  const facts = '接口有 10 条';
+  const task = '看看筛完剩几条';
+  const note = '脑子有点累，想出去走走，可电脑没人看。' + facts + '，回来' + task + '。';
+  const request = { note, scene: 'library', minutes: 3, movement: 'unspecified', sound: 'unspecified' };
+  const candidate = { ...reply, plans: ['quiet'], progress: facts, nextAction: task,
+    need: 'tired', movement: 'stay', reasonQuote: '可电脑没人看' };
+  const calls = [];
+  const url = await setup(t, async (_, { body }) => {
+    calls.push(JSON.parse(body).messages);
+    return completion(candidate);
+  });
+  for (const data of [request, request, { ...request, need: 'tired' }]) {
+    assert.deepEqual(await (await post(url, data)).json(), candidate);
+    assert.deepEqual(JSON.parse(calls.at(-1)[1].content), data);
+  }
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[0][0], calls[2][0]);
+  const prompt = calls[0][0].content;
+  assert.doesNotMatch(prompt, /电脑|接口|筛完|history|10 条/);
+  assert.match(prompt, /非空字符串数组.*"quiet","view","walk","ease","guide"/);
+  assert.match(prompt, /转折否定优先/);
+  const example = note => JSON.parse(instructionFor({ note }).match(/^输出示例 (.+)$/mu)[1]);
+  const count = example(note);
+  assert.deepEqual(count.plans, ['quiet']);
+  assert.equal(count.movement, 'stay');
+  assert.equal(count.need, 'tired');
+  assert.equal(count.wantsGuide, null);
+  assert.equal(count.minutes, null);
+  assert.match(count.progress, /有 \d+ 题/);
+  assert.match(count.nextAction, /核对剩几题/);
+  const other = example('物品无人照看。数据有 23 条，回来查剩几条。');
+  assert.deepEqual(other, count);
+  const v2 = example('表里有 7 行，稍后核对剩 3 行的数据。');
+  assert.equal(v2.movement, null);
+  assert.equal(v2.wantsGuide, null);
+  assert.match(v2.nextAction, /^稍后.*剩 \d+ 章/);
+  const b = example('想去走走，可电脑没人看。还没看接口，回来先检查请求。');
+  assert.match(b.progress, /^还没/);
+  assert.equal(b.movement, 'stay');
+  assert.deepEqual(b.plans, ['quiet']);
 });
 
 test('each prompt has one fixed eight-field example and never interpolates the user note', () => {
   const prompts = new Set();
   for (const data of [
     { note: 'private-note' }, { note: '有 10 条，private-note' },
+    { note: '不能出去，有 10 条，private-note' }, { note: '不能走，private-note' },
+    { note: '想听引导。private-note' }, { note: '刚看到了第 12 页，回来读第 23 页。private-note' },
     { note: '我打算查看共 6 页的附录。private-note' },
     { note: '回来读第 23 页。private-note' },
     { note: '休息完再看图 5，private-note', correction: 'private-update' }
@@ -212,8 +258,12 @@ test('each prompt has one fixed eight-field example and never interpolates the u
       assert.match(output.nextAction, /^我打算.+页.+/);
       assert.equal(example.note, output.nextAction + '。');
     }
+    if (data.note.includes('刚看到')) {
+      assert.match(output.progress, /^刚看到.+第 17 页$/);
+      assert.match(output.nextAction, /^接着读第 18 页/);
+    }
   }
-  assert.equal(prompts.size, 5);
+  assert.equal(prompts.size, 9);
 });
 
 test('future reading locations remain one action before and after a correction', async t => {
@@ -309,6 +359,7 @@ test('rejects unexpected fields, unsupported conditions and malformed input befo
   const url = await setup(t, async () => { calls++; });
   for (const invalid of [
     { history: [] }, { expected: {} }, { note: ' \n' }, { note: '\ud800' }, { minutes: 2 },
+    { variant: 'R6' }, { probe: {} }, { timeoutMs: 8000 },
     { providerName: 'deepseek' }, { baseURL: 'https://example.invalid' }, { apiKey: 'fixture-only' },
     { minutes: '3' }, { scene: null }, { need: '' }, { movement: 'leave' }, { sound: true },
     { correction: ' ' }, { correction: [] }
@@ -417,6 +468,60 @@ test('validation reports a fixed terminal code, never raw content, and never re-
     assert.doesNotMatch(diagnostic, /private-model-output|fixture-only|插图|第 12 页/);
   }
   assert.equal(calls, cases.length);
+});
+
+test('plans and conditions keep their top-level codes and emit one anonymous cause per failed attempt', async t => {
+  const privateText = 'provider-secret ' + input.note;
+  const cases = [
+    ['plans', 'not_array', { plans: privateText }],
+    ['plans', 'empty', { plans: [] }],
+    ['plans', 'too_many', { plans: ['quiet', 'view', 'ease', 'guide', 'walk', 'quiet'] }],
+    ['plans', 'duplicate', { plans: ['quiet', 'view', 'quiet'] }],
+    ['plans', 'item_type', { plans: [{ [privateText]: true }] }],
+    ['plans', 'unknown', { plans: ['quiet', privateText] }],
+    ['conditions', 'need_type', { need: [privateText] }],
+    ['conditions', 'need_enum', { need: privateText }],
+    ['conditions', 'movement_type', { movement: { [privateText]: true } }],
+    ['conditions', 'movement_enum', { movement: 'canLeave' }],
+    ['conditions', 'wants_guide_type', { wantsGuide: 'false' }],
+    ['conditions', 'minutes_type', { minutes: '3' }],
+    ['conditions', 'minutes_integer', { minutes: 1.5 }],
+    ['conditions', 'minutes_integer', { minutes: Number.MAX_SAFE_INTEGER + 1 }],
+    ['plans', 'empty', { plans: [], movement: privateText, reasonQuote: privateText }]
+  ];
+  const failures = [], timings = [];
+  let candidate, calls = 0;
+  const url = await setup(t, async () => {
+    calls++;
+    return completion(candidate);
+  }, { onFailure: message => failures.push(message), onTiming: entry => timings.push(entry) });
+  for (const [issue, detail, fields] of cases) {
+    candidate = { ...reply, ...fields };
+    assert.equal(replyIssue(candidate, input), issue);
+    assert.equal(validReply(candidate, input), false);
+    const response = await post(url);
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: 'upstream_failed' });
+    assert.equal(failures.length, calls);
+    assert.ok(failures.at(-1).startsWith('[relay.' + issue + '] detail=' + detail + ' '));
+    const event = timings.at(-1);
+    assert.deepEqual([event.outcome, event.last, event.issue, event.detail], ['failed', 'checked', issue, detail]);
+    assert.ok(isRelayRejection(event.issue, event.detail));
+    assert.equal(event.reasonDropped, false);
+  }
+  // The wire contract accepts all five distinct plans and any safe integer.
+  // Feasibility and whether a correction needs a new duration belong to Swift.
+  for (candidate of [reply, { ...reply, plans: ['quiet', 'view', 'ease', 'guide', 'walk'],
+    need: 'tired', movement: 'stay', wantsGuide: false, minutes: 2 }]) {
+    assert.deepEqual(await (await post(url)).json(), candidate);
+    assert.equal(timings.at(-1).outcome, 'ok');
+    assert.equal(timings.at(-1).issue, undefined);
+    assert.equal(timings.at(-1).detail, undefined);
+  }
+  assert.equal(failures.length, cases.length);
+  assert.equal(calls, cases.length + 2);
+  assert.equal(timings.length, calls);
+  assert.doesNotMatch(JSON.stringify([failures, timings]), /provider-secret|fixture-only|第 12 页|插图|canLeave/);
 });
 
 test('upstream deadline aborts the provider and returns a safe timeout', async t => {

@@ -2,21 +2,39 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { createCompletion } from './relay.mjs';
 
-// The experiment has no HTTP listener. One deliberate command authorizes one
-// fictional sample. No history, expected answers, follow-ups or free text.
+// One exact command authorizes one fictional sample. Never copy free text
+// into a receipt, and never infer which variant ran from a prewritten plan.
+export function parseProbeCommand(command) {
+  if (typeof command !== 'string') return null;
+  const match = /^SEND ([A-F]) ([358])(?: (R6|RULES|EXAMPLE))?$/.exec(command);
+  if (!match) return null;
+  const [, id, seconds, variant] = match;
+  return { id, timeoutMs: Number(seconds) * 1000, variant, command };
+}
+
+// Historical logs had no command receipts. Check a new receipt against
+// the actual window and send event before using it to label a measurement.
+export function probeFromTiming({ probe, timeoutMs, sentMs }) {
+  if (probe === undefined) return null;
+  const experiment = parseProbeCommand(probe?.command);
+  const sentAt = probe?.sentAt;
+  if (!experiment || experiment.timeoutMs !== timeoutMs || !Number.isSafeInteger(sentMs) || sentMs < 0 ||
+      typeof sentAt !== 'string' || new Date(sentAt).toISOString() !== sentAt) throw new Error();
+  return experiment;
+}
+
 export async function probeOnce(command, run, signal) {
-  const match = /^SEND ([A-F]) ([358])$/.exec(command);
-  if (!match || signal.aborted) return false;
-  const [, id, seconds] = match;
+  const experiment = parseProbeCommand(command);
+  if (!experiment || signal.aborted) return false;
   const file = new URL('../samples/Recess-演示样本.json', import.meta.url);
   const { scenarios } = JSON.parse(await readFile(file, 'utf8'));
-  const sample = scenarios.find(item => item.id === id);
+  const sample = scenarios.find(item => item.id === experiment.id);
   if (!sample || sample.network === 'offline') return false;
   const scene = { 图书馆: 'library', 课间: 'classroom', 宿舍: 'dorm' }[sample.scene];
   if (!scene) return false;
   const result = await run({
     note: sample.input, minutes: sample.minutes, scene, movement: 'unspecified', sound: 'unspecified'
-  }, signal, Number(seconds) * 1000);
+  }, signal, experiment);
   return result !== undefined && result.status !== 400;
 }
 
@@ -25,6 +43,7 @@ export async function probe(options) {
   const run = createCompletion(options);
   console.error('独立实验会真实调用模型，消耗额度。仅发送虚构样本 A–F 的原话、时间、场景及未手选的离座和声音。');
   console.error('输入 SEND A 5 并回车，表示同意仅本次发送 A，最多等 5 秒。可选 3、5、8 秒。空行退出。');
+  console.error('默认新版。命令末尾可加 R6（旧版）、RULES（只改规则）或 EXAMPLE（只改示例）。实验日志记录实发命令及 UTC 时刻。');
   const terminal = createInterface({ input: process.stdin, output: process.stderr });
   const client = new AbortController();
   terminal.once('close', () => client.abort());

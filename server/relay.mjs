@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { instructionFor, replyIssue, validInput } from './contract.mjs';
+import { instructionFor, replyProblem, validInput } from './contract.mjs';
 import { idleLimitMs, providerFor, ProviderError, readJSON, requestUpstream, statusError, TooLarge, validateKey } from './provider.mjs';
 
 const requestLimit = 8192;
@@ -16,11 +16,15 @@ function send(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-function rejected(code) {
-  return new ProviderError('[relay.' + code + '] 模型回复未通过代理校验。');
+class RejectedReply extends ProviderError {
+  constructor(issue, detail) {
+    super('[relay.' + issue + '] ' + (detail ? 'detail=' + detail + ' ' : '') + '模型回复未通过代理校验。');
+    this.issue = issue;
+    this.detail = detail;
+  }
 }
 
-async function complete(input, provider, apiKey, fetchImpl, signal, mark) {
+async function complete(input, provider, apiKey, fetchImpl, signal, mark, variant) {
   const options = provider.name === 'tongji'
     ? { reasoning_effort: 'none' }
     : { thinking: { type: 'disabled' }, response_format: { type: 'json_object' } };
@@ -35,7 +39,7 @@ async function complete(input, provider, apiKey, fetchImpl, signal, mark) {
       stream: false,
       max_tokens: 512,
       messages: [
-        { role: 'system', content: instructionFor(input) },
+        { role: 'system', content: instructionFor(input, variant) },
         { role: 'user', content: JSON.stringify(input) }
       ]
     })
@@ -51,28 +55,28 @@ async function complete(input, provider, apiKey, fetchImpl, signal, mark) {
   try {
     envelope = await readJSON(response.body, responseLimit, () => mark('body'));
   } catch (error) {
-    throw rejected(error instanceof TooLarge ? 'response_size' : 'envelope_json');
+    throw new RejectedReply(error instanceof TooLarge ? 'response_size' : 'envelope_json');
   }
   const choice = envelope?.choices?.[0];
-  if (typeof choice?.finish_reason !== 'string') throw rejected('envelope');
-  if (choice.finish_reason === 'length') throw rejected('truncated');
-  if (choice.finish_reason !== 'stop') throw rejected('incomplete');
-  if (typeof choice.message?.content !== 'string') throw rejected('envelope');
+  if (typeof choice?.finish_reason !== 'string') throw new RejectedReply('envelope');
+  if (choice.finish_reason === 'length') throw new RejectedReply('truncated');
+  if (choice.finish_reason !== 'stop') throw new RejectedReply('incomplete');
+  if (typeof choice.message?.content !== 'string') throw new RejectedReply('envelope');
 
   let reply;
   try {
     reply = JSON.parse(choice.message.content);
   } catch {
-    throw rejected('content_json');
+    throw new RejectedReply('content_json');
   }
-  let issue = replyIssue(reply, input);
-  const reasonDropped = issue === 'reason_excerpt';
+  let problem = replyProblem(reply, input);
+  const reasonDropped = problem?.issue === 'reason_excerpt';
   if (reasonDropped) {
     reply = { ...reply, reasonQuote: null };
-    issue = replyIssue(reply, input);
+    problem = replyProblem(reply, input);
   }
   mark('checked');
-  if (issue) throw rejected(issue);
+  if (problem) throw new RejectedReply(problem.issue, problem.detail);
   return { reply, reasonDropped };
 }
 
@@ -82,12 +86,13 @@ export function createCompletion({ apiKey, providerName = 'tongji', fetchImpl = 
   validateKey(provider, apiKey);
   let previousEnd;
   let active = 0;
-  // Only the terminal probe supplies a different window. HTTP input cannot set it.
-  return async (input, client, timeoutMs = defaultTimeoutMs) => {
+  // Only the isolated probe supplies an experiment. HTTP has no such input.
+  return async (input, client, experiment) => {
     if (!validInput(input) || Buffer.byteLength(JSON.stringify(input)) > requestLimit) {
       return { status: 400, body: { error: 'invalid_request' } };
     }
     if (client.aborted) return;
+    const timeoutMs = experiment?.timeoutMs ?? defaultTimeoutMs;
     const start = performance.now();
     const gap = active ? 'overlap' : intervalGroup(start, previousEnd);
     active++;
@@ -99,7 +104,10 @@ export function createCompletion({ apiKey, providerName = 'tongji', fetchImpl = 
     };
     function mark(stage, reused) {
       if (signal.aborted || (stage === 'sent' && timing.last !== 'start')) return;
-      if (stage === 'sent') timing.connection = reused ? 'reused' : 'new';
+      if (stage === 'sent') {
+        timing.connection = reused ? 'reused' : 'new';
+        if (experiment) timing.probe = { command: experiment.command, sentAt: new Date().toISOString() };
+      }
       timing.last = stage;
       timing[stage + 'Ms'] = Math.round(performance.now() - start);
     }
@@ -110,7 +118,7 @@ export function createCompletion({ apiKey, providerName = 'tongji', fetchImpl = 
     signal.addEventListener('abort', abort, { once: true });
     try {
       const { reply, reasonDropped } = await Promise.race([
-        complete(input, provider, apiKey, fetchImpl, signal, mark), stopped.promise
+        complete(input, provider, apiKey, fetchImpl, signal, mark, experiment?.variant), stopped.promise
       ]);
       signal.throwIfAborted();
       if (performance.now() - start >= timeoutMs) throw new Error('deadline');
@@ -127,6 +135,10 @@ export function createCompletion({ apiKey, providerName = 'tongji', fetchImpl = 
         timing.outcome = 'timeout';
         onFailure('[relay.upstream_timeout] 等待模型回复超时，已取消本次请求。');
         return { status: 504, body: { error: 'timeout' } };
+      }
+      if (error instanceof RejectedReply) {
+        timing.issue = error.issue;
+        if (error.detail) timing.detail = error.detail;
       }
       onFailure(error instanceof ProviderError ? error.message : '无法连接模型服务，请检查网络和平台状态。');
       return { status: 502, body: { error: 'upstream_failed' } };

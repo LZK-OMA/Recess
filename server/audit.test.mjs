@@ -12,7 +12,7 @@ const secret = 'private-fixture';
 const timing = value => '[relay.timing] ' + JSON.stringify(value);
 
 // Only synthetic files are created for the tests. No historical package is required.
-function replay(t, edit = () => {}) {
+function replay(t, edit = () => {}, setup = () => {}) {
   const root = mkdtempSync(join(tmpdir(), 'recess-audit-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (name, value) => writeFileSync(join(root, name), value);
@@ -50,9 +50,10 @@ function replay(t, edit = () => {}) {
       resultLines: [planName, note], editLines: [revision ? secret : note], restingLines: ['timer'],
       endLines: sample === 'B' ? [note] : ['done'] });
   }
+  setup(raw, plan, write);
   const observed = structuredClone(raw);
   for (const row of observed) {
-    row.adopted = !['relayTimeout', 'rejected.progressMismatch'].includes(row.appCode);
+    row.adopted = ['acceptedCard', 'acceptedNoTask', 'preservedManual'].includes(row.appCode);
     row.semanticCorrect = row.adopted;
     row.fallback = !row.adopted;
   }
@@ -60,7 +61,7 @@ function replay(t, edit = () => {}) {
   write('logs/diagnostics/S1-relay.log', raw.map(x => timing(x.timing)).join('\n'));
   write('logs/probe/S1-probe.log', timing({ outcome: 'ok', timeoutMs: 5000, totalMs: 3100 }));
   write('results/probe-observations.jsonl', JSON.stringify({ session: 'S1', timeoutSeconds: 3, lineNo: 1 }));
-  edit(observed, raw, appLog);
+  edit(observed, raw, appLog, write);
   write('logs/diagnostics/S1-app.log', appLog.join('\n'));
   write('results/plan.json', JSON.stringify({ fixedAppAttempts: plan, sessions: { S1: {} }, probePlan: [{}] }));
   write('results/raw-attempts.jsonl', raw.map(x => JSON.stringify(x)).join('\n'));
@@ -79,7 +80,21 @@ test('fixed denominators, ordered timeout runs, separate fallback evidence and a
   assert.match(report, /C 首次有效 1\/10，C 改口有效 1\/1/);
   assert.match(report, /回退确认页 4\/4，计时与结束页 2\/4，完整回退含结束页原话 1\/4/);
   assert.match(report, /窗口标签缺失或不符 1/);
+  assert.match(report, /实发命令与时刻有记录 0\/1/);
   assert.match(report, /5000 ms 通过 1\/1.*3100\/3100 ms，超过 3 秒才成功 1/);
+});
+
+test('a prewritten probe label cannot replace the actual sample or prompt control', t => {
+  const report = replay(t, (_, raw, app, write) => {
+    write('logs/probe/S1-probe.log', timing({ outcome: 'ok', timeoutMs: 3000, totalMs: 800, sentMs: 6,
+      probe: { command: 'SEND A 3 EXAMPLE', sentAt: '2026-12-26T11:01:00.000Z' } }));
+    write('results/probe-observations.jsonl', JSON.stringify({
+      session: 'S1', lineNo: 1, timeoutSeconds: 3, sample: 'A', actualCommand: 'SEND A 3 R6'
+    }));
+  });
+  assert.match(report, /窗口标签缺失或不符 0/);
+  assert.match(report, /实发命令与时刻有记录 1\/1，.*命令或样本标签缺失或不符 1/);
+  assert.doesNotMatch(report, /2026-12|SEND A/);
 });
 
 test('missing, duplicate, inconsistent or unverified attempts cannot earn credit', t => {
@@ -114,4 +129,73 @@ test('a missing terminal cannot shift the next matches or give credit for a clip
   assert.match(report, /两端逐条吻合 7\/8/);
   assert.match(report, /首次有效 1\/50，前两批 1\/10，含 D 采纳 3\/60/);
   assert.match(report, /C 首次有效 0\/10，C 改口有效 0\/1/);
+});
+
+test('standard A/E, controls and unplanned retries stay separate even for identical input', t => {
+  const report = replay(t, undefined, (raw, plan, write) => {
+    for (const [id, group] of [['AX01', 'AX'], ['REP-A1', 'REP-A'], ['REP-E1', 'REP-E'],
+      ['GAP-S1-0', 'GAP'], [secret, 'AX']]) {
+      const sample = group === 'REP-E' ? 'E' : 'A';
+      const item = { ...plan[0], id, sample, group, first: false, batch: null,
+        need: group.startsWith('REP-') ? '脑子累' : null };
+      if (id !== secret) plan.push(item);
+      const row = { ...structuredClone(raw[0]), ...item, proxyLine: raw.length + 1, appTerminalAt: raw.length };
+      for (const key of Object.keys(row.screenshots)) {
+        row.screenshots[key] = 'screenshots/real/' + id + '-' + key + '.png';
+        write(row.screenshots[key], 'fixture');
+      }
+      if (sample === 'E') row.plan = row.resultLines[0] = '看向远处';
+      raw.push(row);
+    }
+  });
+  assert.match(report, /计划内两端逐条吻合 12\/12/);
+  assert.match(report, /计划外两端逐条吻合 1\/1，App 采纳 1.*不补分/);
+  assert.match(report, /主组首次有效 2\/50/);
+  assert.match(report, /主组 A\/E 有效 1\/20/);
+  for (const group of ['AX', 'REP-A', 'REP-E', 'GAP']) assert.ok(report.includes(group + ' 有效 1/1'));
+  assert.match(report, /同原话含对照 有效 5\/24/);
+});
+
+test('only validated rejection codes are printed and App rejection is separate from relay failure', t => {
+  const report = replay(t, undefined, raw => {
+    for (const [i, issue, detail] of [[0, 'plans', 'duplicate'], [5, 'conditions', 'need_enum'],
+      [2, 'plans', secret], [6, secret, 'unknown']]) {
+      raw[i].appCode = 'relayFailure';
+      Object.assign(raw[i].timing, { outcome: 'failed', last: 'checked', issue, detail });
+    }
+    raw[1].appCode = 'rejected.noFeasiblePlan';
+    raw[1].timing.outcome = 'ok';
+  });
+  assert.match(report, /主组 A\/E 有效 0\/20.*失败 2（plans 1，conditions 1），子码 plans\.duplicate 1，conditions\.need_enum 1/);
+  assert.match(report, /主组 B 有效 0\/10.*代理通过 1，失败 0.*无可行方案 1/);
+  assert.match(report, /主组 C 有效 0\/10.*失败 1，超时 0/);
+});
+
+test('legacy logs require corroborated top-level evidence and never imply a subtype or a gap', t => {
+  const report = replay(t, observed => {
+    observed[3].need = null;
+    observed[3].proxyError = null;
+  }, (raw, plan, write) => {
+    const message = '[relay.plans] ' + secret;
+    for (const index of [0, 5]) {
+      Object.assign(raw[index], { appCode: 'relayFailure', proxyError: message, relayErrorLines: [message] });
+      Object.assign(raw[index].timing, { outcome: 'failed', last: 'checked' });
+    }
+    write('logs/diagnostics/S1-errors.log', message + '\n[relay.conditions]');
+  });
+  assert.match(report, /计划内两端逐条吻合 8\/8/);
+  assert.match(report, /主组 A 有效 0\/10.*失败 1（plans 1）/);
+  assert.match(report, /主组 E 有效 0\/10.*失败 1，超时 0/);
+  assert.doesNotMatch(report, /plans\.|conditions\.|间隔 (short|medium|long)/);
+});
+
+test('actual gap tags drive reuse counts and only observed response headers supply durations', t => {
+  const report = replay(t, undefined, raw => {
+    Object.assign(raw[0].timing, { gap: 'medium', connection: 'reused', sentMs: 12, headersMs: 97 });
+    Object.assign(raw[1].timing, { gap: 'medium', connection: 'new', sentMs: 25, headersMs: null, last: 'sent' });
+    Object.assign(raw[2].timing, { gap: 'long', connection: 'unknown' });
+  });
+  assert.match(report, /主组 间隔 medium，复用 1\/2，连接未知 0，超时 1\/2，sent→headers n=1 p50\/p95 85\/85 ms/);
+  assert.match(report, /主组 间隔 long，复用 0\/0，连接未知 1.*n=0 p50\/p95 —\/—/);
+  assert.match(report, /超时阶段 sent 1/);
 });

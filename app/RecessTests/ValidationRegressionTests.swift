@@ -71,16 +71,24 @@ final class ValidationRegressionTests: XCTestCase {
 
     func testReadingPositionCannotReplaceOrHidePreviousProgress() throws {
         let action = "接着看教材第 42 页图 3 下面那段"
-        for fact in ["我已经看到教材第 41 页", "刚看到了第 41 页", "还没看教材第 41 页"] {
+        for (fact, shortened) in [("我已经看到教材第 41 页", "看到教材第 41 页"),
+                                  ("刚看到了第 41 页", "看到了第 41 页"),
+                                  ("还没看教材第 41 页", "看教材第 41 页")] {
             let note = "\(fact)，回来\(action)。"
             let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: note))
             let card = ReturnCard(progress: fact, nextAction: action)
             let reply = AssistanceReply(plans: [.quiet], card: card)
             XCTAssertEqual(try CheckedSuggestion(validating: request, reply: reply, online: true).card, card)
+            let punctuated = AssistanceReply(plans: [.quiet], card: ReturnCard(
+                progress: fact + "，", nextAction: action + "。"))
+            XCTAssertEqual(try CheckedSuggestion(validating: request, reply: punctuated, online: true).card, card)
             assertRejectedCards([
                 (ReturnCard(nextAction: action), .progressMismatch(.missing)),
+                (ReturnCard(progress: shortened, nextAction: action), .progressMismatch(.partialClause)),
                 (ReturnCard(progress: "第 41 页", nextAction: action), .progressMismatch(.partialClause)),
                 (ReturnCard(progress: "回来" + action, nextAction: fact), .progressMismatch(.wrongRole)),
+                (ReturnCard(progress: fact, nextAction: "接着看教材第 41 页图 3 下面那段"), .actionMismatch(.outsideSource)),
+                (ReturnCard(progress: fact, nextAction: "接着看教材第 42 页图 3"), .actionMismatch(.partialClause)),
                 (ReturnCard(progress: fact), .actionMismatch(.missing))
             ], request: request, reply: reply)
         }
@@ -164,13 +172,24 @@ final class ValidationRegressionTests: XCTestCase {
         }
     }
 
-    func testFutureCountCannotBecomeProgressOrGrantSound() {
-        let note = "表里有 7 行，稍后核对剩 3 行的数据。"
-        for card in [ReturnCard(progress: "稍后核对剩 3 行的数据"),
-                     ReturnCard(progress: "表里有 7 行", nextAction: "核对剩 3 行的数据"),
-                     ReturnCard(progress: "表里有 7 行")] {
-            XCTAssertNil(checked(note, AssistanceReply(plans: [.quiet], card: card)))
-        }
+    func testV2PlannedCountCannotReplaceTheObservedCountOrLoseItsObject() throws {
+        let fact = "表里有 7 行"
+        let action = "稍后核对剩 3 行的数据"
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, scene: .library, note: fact + "，" + action + "。"))
+        let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(progress: fact + "，", nextAction: action + "。"))
+        let accepted = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(accepted.card, ReturnCard(progress: fact, nextAction: action))
+        assertRejectedCards([
+            (ReturnCard(progress: action), .progressMismatch(.wrongRole)),
+            (ReturnCard(progress: action, nextAction: fact), .progressMismatch(.wrongRole)),
+            (ReturnCard(progress: "剩 3 行", nextAction: action), .progressMismatch(.partialClause)),
+            (ReturnCard(progress: fact, nextAction: "核对剩 3 行的数据"), .actionMismatch(.partialClause)),
+            (ReturnCard(progress: fact, nextAction: "稍后核对剩 3 行"), .actionMismatch(.partialClause)),
+            (ReturnCard(progress: fact), .actionMismatch(.missing))
+        ], request: request, reply: reply)
+    }
+
+    func testFutureTaskCannotGrantSound() {
         let audio = "稍后想听 5 分钟课程引导"
         let reply = AssistanceReply(plans: [.guide], card: ReturnCard(nextAction: audio), wantsGuide: true)
         XCTAssertNil(checked(audio, reply, minutes: 5))
@@ -206,16 +225,27 @@ final class ValidationRegressionTests: XCTestCase {
         XCTAssertNil(checked(sampleF, reply, minutes: 5, scene: .dorm))
     }
 
-    func testG4QuestionAndG5DeferralAcceptNoTaskButNeverBecomeTasks() throws {
+    func testG4QuestionAcceptsNoTaskAndNeverAnInventedAnswer() throws {
         let empty = AssistanceReply(plans: [.quiet], card: ReturnCard())
-        for note in ["结果到底有几条？", "先歇一下，回来再说。"] {
-            let result = try XCTUnwrap(checked(note, empty), note)
-            XCTAssertEqual(result.card, ReturnCard())
-        }
-        let deferral = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: "再说"))
-        XCTAssertNil(checked("先歇一下，回来再说。", deferral))
+        XCTAssertEqual(try XCTUnwrap(checked("结果到底有几条？", empty)).card, ReturnCard())
         let answer = AssistanceReply(plans: [.quiet], card: ReturnCard(progress: "结果有 5 条"))
         XCTAssertNil(checked("结果到底有几条？", answer))
+    }
+
+    func testG5DeferralIsNeitherProgressNorAnInstructionToResume() throws {
+        let empty = AssistanceReply(plans: [.quiet], card: ReturnCard())
+        let deferral = AssistanceRequest(draft: RestDraft(minutes: 3, note: "先歇一下，回来再说。"))
+        XCTAssertEqual(try CheckedSuggestion(validating: deferral, reply: empty, online: true).card, ReturnCard())
+        assertRejectedCards([
+            (ReturnCard(nextAction: "再说"), .actionMismatch(.partialClause)),
+            (ReturnCard(nextAction: "回来再说"), .actionMismatch(.wrongRole)),
+            (ReturnCard(progress: "回来再说"), .progressMismatch(.wrongRole)),
+            (ReturnCard(nextAction: "先歇一下"), .actionMismatch(.wrongRole))
+        ], request: deferral, reply: empty)
+        let card = ReturnCard(nextAction: "核对表格第二列")
+        let reply = AssistanceReply(plans: [.quiet], card: card)
+        let updated = deferral.draft.note + "回来核对表格第二列。"
+        XCTAssertEqual(try XCTUnwrap(checked(updated, reply)).card, card)
     }
 
     func testEmptyCardCannotHideUnknownTextOrTasks() {

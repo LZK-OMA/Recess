@@ -64,6 +64,19 @@ test('nearest rank includes zero-length stages', () => {
   assert.match(output, /start→sent n=20 p50=9 p95=18/);
 });
 
+test('validated causes are counted once, legacy failures remain unclassified and first resets a streak', () => {
+  const failure = { outcome: 'failed' };
+  const duplicate = line({ ...failure, issue: 'plans', detail: 'duplicate' });
+  const report = summary(line(timeout), line({ ...timeout, gap: 'first' }), duplicate, duplicate,
+    line({ ...failure, issue: 'conditions', detail: 'movement_enum' }),
+    line({ ...failure, issue: 'schema' }), line(failure), '[relay.plans] detail=duplicate');
+  assert.match(report, /最长连续超时 1 次/);
+  assert.match(report, /failed 5\/7/);
+  assert.match(report, /代理拒绝 plans\.duplicate 2\/7/);
+  assert.match(report, /代理拒绝 conditions\.movement_enum 1\/7/);
+  assert.match(report, /代理拒绝 schema 1\/7/);
+});
+
 test('interval, actual socket reuse and header latency are measured independently', () => {
   const output = summary(
     line({ gap: 'first' }), line({ gap: 'short', connection: 'new' }),
@@ -78,6 +91,23 @@ test('interval, actual socket reuse and header latency are measured independentl
   assert.doesNotMatch(summary(line({})), /间隔 /);
 });
 
+test('independent experiments follow the actual command, sample and window, never arbitrary labels', () => {
+  const probe = (command, timeoutMs = 3000) => ({ timeoutMs, probe: { command, sentAt: '2026-12-26T11:01:00.000Z' } });
+  const report = summary(line(probe('SEND A 3 R6')), line({ ...timeout, ...probe('SEND A 3 R6') }),
+    line(probe('SEND E 3')), line({ ...probe('SEND A 3 RULES'), outcome: 'failed' }),
+    line(probe('SEND A 5 EXAMPLE', 5000)));
+  assert.match(report, /独立实验 A R6 ok 1\/2 .*timeout 1\/2 .*sent→headers \(ms\) n=1/);
+  assert.match(report, /独立实验 E CURRENT ok 1\/1/);
+  assert.match(report, /独立实验 A RULES ok 0\/1 .*failed 1\/1/);
+  assert.match(report, /独立实验 A EXAMPLE ok 1\/1/);
+  assert.doesNotMatch(report, /2026-12-26|SEND/);
+  for (const invalid of [probe('SEND A 5'), probe('SEND A 3 private-content'), { ...probe('SEND A 3'), sentMs: null }]) {
+    const result = run(line(invalid));
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-content/);
+  }
+});
+
 test('App wait uses send as zero, with visible fallback separate from terminal and cancelled work', () => {
   const report = summary(
     '123.45 [Recess.timing] stage=send ms=0', '[Recess.timing] stage=analyze ms=2',
@@ -90,6 +120,7 @@ test('App wait uses send as zero, with visible fallback separate from terminal a
   assert.match(report, /点击发送 3 次，无终态 1 次/);
   assert.match(report, /send→terminal \(ms\) n=2 p50=700 p95=2810/);
   assert.match(report, /send→localVisible \(ms\) n=1 p50=3021/);
+  assert.match(report, /terminal→localVisible \(ms\) n=1 p50=211/);
   assert.match(report, /超过 3 秒才可见.*1\/1/);
   const bad = run('[Recess.timing] stage=localVisible ms=3');
   assert.equal(bad.status, 1);
@@ -101,7 +132,10 @@ test('empty, malformed or inconsistent input never yields a partial report or ec
     '[relay.timing] private-content', line({ outcome: 'private-content' }), line({ connection: 'private-content' }),
     line({ last: 'sent' }), line({ headersMs: -1 }), line({ headersMs: null }), line({ sentMs: 521 }),
     line({ totalMs: 523 }), line({ timeoutMs: 'private-content' }), line({ reasonDropped: null }),
-    line({ gap: 'private-content' })
+    line({ gap: 'private-content' }), line({ outcome: 'failed', issue: 'private-content' }),
+    line({ outcome: 'failed', issue: 'plans', detail: 'private-content' }),
+    line({ outcome: 'failed', issue: 'conditions', detail: 'duplicate' }),
+    line({ issue: 'plans', detail: 'empty' })
   ]) {
     const result = run(line({}) + '\n' + invalid);
     assert.equal(result.status, 1);

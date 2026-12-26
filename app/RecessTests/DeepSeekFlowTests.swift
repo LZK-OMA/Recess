@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import Recess
 
@@ -100,6 +103,27 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: store.file.path))
             completeRest(model, minutes: 3, note: note)
         }
+    }
+
+    @MainActor
+    func testSampleBNoFeasiblePlanFallsBackWithTheEntireOriginalThroughRest() async throws {
+        let note = "脑子有点累，想出去走走，可电脑没人看。还没看接口，回来先检查请求。"
+        let card = ReturnCard(progress: "还没看接口", nextAction: "先检查请求")
+        let reply = AssistanceReply(plans: [.walk, .guide], card: card, need: .tired, movement: .stay)
+        let model = RestViewModel(store: store, cloud: FixedResult(reply: reply))
+        model.draft = RestDraft(minutes: 3, scene: .library, note: note)
+        model.requestDeepSeek()
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await settle(model)
+        XCTAssertFalse(model.usingDeepSeek)
+        XCTAssertFalse(model.canSwap)
+        XCTAssertNotNil(model.previewNotice)
+        #if DEBUG
+        XCTAssertEqual(model.lastReviewCode, "rejected.noFeasiblePlan")
+        XCTAssertNil(model.lastProgressIssue)
+        XCTAssertNil(model.lastActionIssue)
+        #endif
+        completeRest(model, minutes: 3, note: note)
     }
 
     @MainActor
@@ -251,6 +275,57 @@ final class DeepSeekFlowTests: XCTestCase {
         model.excludeDistantView()
         XCTAssertEqual(model.plan, .quiet)
         XCTAssertFalse(model.canSwap)
+    }
+
+    @MainActor
+    func testSamplesAAndESendIdenticalConditionsAndOnlyLocalHistoryChangesTheRanking() async throws {
+        let spy = RecordingCloud()
+        let model = RestViewModel(store: store, cloud: spy)
+        let note = "脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。"
+        let input = RestDraft(minutes: 3, scene: .library, note: note)
+        let card = ReturnCard(progress: "接口有 10 条", nextAction: "看看筛完剩几条")
+        model.draft = input
+        try await submitDraft(model)
+        let baseline = model.conditions
+        XCTAssertEqual(baseline.offers, [.quiet, .view])
+        XCTAssertFalse(model.matchesHistory)
+        completeRest(model, minutes: 3, note: note, card: card)
+
+        model.setPersonalization(true)
+        let history: [(RestPlan, Energy)] = [(.quiet, .worse), (.view, .better)]
+        for (plan, feedback) in history {
+            model.draft = RestDraft(minutes: 3, scene: .library, need: .tired)
+            model.suggest()
+            if plan == .view { model.swap() }
+            XCTAssertEqual(model.plan, plan)
+            model.start()
+            model.finishEarly()
+            model.rate(feedback)
+            model.leave()
+        }
+        XCTAssertEqual(model.historyCount, 2)
+        model.draft = input
+        try await submitDraft(model)
+        XCTAssertEqual(model.conditions, baseline)
+        XCTAssertTrue(model.matchesHistory)
+        completeRest(model, plan: .view, minutes: 3, note: note, card: card)
+
+        model.clearHistory()
+        model.draft = input
+        try await submitDraft(model)
+        XCTAssertFalse(model.matchesHistory)
+        XCTAssertEqual(model.conditions, baseline)
+        completeRest(model, minutes: 3, note: note, card: card)
+
+        let calls = await spy.calls
+        XCTAssertEqual(calls.map(\.draft), [input, input, input])
+        for call in calls {
+            let body = try XCTUnwrap(DeepSeekAssistant.makeRequest(call).httpBody)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(Set(payload.keys), ["note", "scene", "minutes", "movement", "sound"])
+            XCTAssertEqual(payload["movement"] as? String, "unspecified")
+            XCTAssertEqual(payload["sound"] as? String, "unspecified")
+        }
     }
 
     @MainActor

@@ -268,7 +268,9 @@ final class RestViewModel {
         // Independent deadline: even a provider that ignores cancellation cannot
         // delay the local fallback, or publish a late result after this ID expires.
         watchdog = Task { @MainActor [weak self] in
-            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            // Don't request any scheduling slack at the UI deadline. The
+            // main actor and rendering can still add measurable delay.
+            do { try await Task.sleep(until: deadline, tolerance: .zero, clock: .continuous) }
             catch { return }
             self?.fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
         }
