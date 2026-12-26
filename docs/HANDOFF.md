@@ -2,13 +2,32 @@
 
 ## v1.2 模拟器交付 · 2026-12-27
 
-本版以 `0c6aee5` 为基线，按 [PRD v1.2](PRD.md) 改版。Mac 验收时请从 GitHub 拉取 `main`，核对 R9 指令中的完整提交号。版本识别点为 05:00、时长「更多」、首屏「开始休息」「只计时」和折叠留言。
+R9 测试基线为 `ce39c1f`。此次修复基于该提交，保留 [PRD v1.2](PRD.md) 的默认 05:00、自定时长与原有 AI、校验、回退和个性化推荐。**新版返回卡和回环 UI 仍需 Mac 模拟器复测。**
+
+### R9 反馈与处理
+
+- 对照仓库外 `../测试/Recess-Test-R9-ce39c1f-poSUPb.zip` 的反馈、日志、UI 层级、失败末帧和人工截图。iPhone 16 Pro 模拟器、iOS 18.0、Xcode 16.0 上，普通 Debug 通过 13/14，Q1～Q6 和 3 项替身单测通过。人工核对后台跨过截止时间、回到 05:00、最大字号滚动后开始与只计时均通过。两项回环未启动，未调用真实模型。
+- Q8 在 `ordinary.log` 第 2811 行报键盘焦点缺失。最大字号下 `card.nextAction` 可点，但点击后 XCTest 无法输入。两栏提示被截断，输入框中心与水平滚动条的辅助功能区域重叠。人工能点击并输入，尚不能确认滚动条拦截了点击。此次人工诊断未保存，后续路径仍待验证。
+- 两栏改用随字号调整高度的多行编辑器，短提示与焦点框都不接收触摸。自动化在目标栏获焦后才输入，逐字核对保存前后的内容。最大字号用例继续走到计时、提前结束、展开原话和回首页。C 用例另核对手改保留了原有阅读位置。
+- R9 普通阶段退出码为 65，脚本提前结束。现在普通 XCTest 用例失败后仍会执行回环，保留首个失败退出码。构建失败或中断时，`stages.txt` 标明 `fallback=skipped`。回环失败也会核对请求数量，不补发。
+
+### 修复后的本地验证
+
+- WSL Swift 6.0.3 定向 Debug 单测 **70/70**。其中新增取消授权后旧确认失效、手改两栏、原话保留、回首页清理和零请求的测试，R9 漏跑的非法时长单测也已通过。
+- 对 35 个 Swift 文件按 iOS 18 模拟器目标做了语法检查，无条件标记、`DEBUG`、`DEBUG RECESS_FIXTURE` 三种配置均通过。尚未用 Xcode 编译 SwiftUI 或运行模拟器。
+- Git Bash 的三个验收相关脚本均通过 `bash -n`。脚本离线测试 **9/9**，包含普通失败后继续回环、双失败和请求数量异常。用替身模拟了 Xcode 和 Node 的输出，未启动回环服务，未调用真实模型。
+
+```sh
+swift test --package-path app --filter 'AssistanceFlowTests|DeepSeekFlowTests|RestViewModelTests|RestDraftTests'
+bash server/test-demo.test.sh
+```
 
 ### 可转发给 dsh
 
-> 在干净的 `main` 分支执行 `git pull --ff-only origin main`，核对 `git rev-parse HEAD` 后，在仓库根目录执行 `bash server/test-demo.sh`。用 Xcode 16+、iOS 18+ 的 iPhone 16 Pro 模拟器、Node.js 22+，不需要真机、密钥或线上代理。先跑普通 Debug 的 11 项 UI 和 3 项单测，再由脚本调用 `bash server/test-fallback.sh` 跑两个用例。请回传两个临时目录里的日志、结果包和首个失败位置。演示前用 Xcode 打开 `app/Recess.xcodeproj`，选普通 Debug、Recess 和 iPhone 16 Pro，按 ⌘R。
+> 请在含本次修复的工作副本根目录运行 `bash server/test-demo.sh --focused` 一次。用 Xcode 16+、iOS 18+ 的 iPhone 16 Pro 模拟器、Node.js 22+，不需要真机、密钥或线上代理。若系统默认指向 CommandLineTools，先执行 `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`，确认 `node -v` 可用。回传普通目录的 `stages.txt`、`ordinary.log`、`Demo.xcresult`、`fallback.log` 和回环目录的 `fixture.log`、`Fallback.xcresult`。缺测请说明原因。演示前用 Xcode 打开 `app/Recess.xcodeproj`，选普通 Debug、Recess 和 iPhone 16 Pro，按 ⌘R。
 
-- 普通 Debug 按 [Q1～Q8](PRD.md#71-本次改版必过路径) 核对首页、启动、时长、恢复、多选、反馈、留言和授权。测试用独立存档。Q8 注入最大辅助字号并检查实际环境标记。默认字号留一张首屏截图，人工确认两个按钮无需滚动即可点到。
+- 定向共 6 项。普通 Debug 跑 2 项 UI（最大字号取消授权并手改两栏、默认字号手改下一步）与 2 项单测（非法时长、取消授权后手改全程零发送）。再由脚本独立跑 2 项回环 UI。查看「Q8-大字号编辑两栏」「Q8-大字号返回卡」，核对「核对第二列」「已看第一列」及展开后的完整原话。若焦点失败，附上未获焦截图和首条错误。
+- 如需完整覆盖，改用 `bash server/test-demo.sh`，共 11 项普通 UI、5 项单测、2 项回环 UI。不要接着再跑一次回环。按 [Q1～Q8](PRD.md#71-本次改版必过路径) 核对首页、启动、时长、恢复、多选、反馈、留言和授权。测试用独立存档。Q8 注入最大辅助字号并检查实际环境标记。默认字号留一张首屏截图，人工确认两个按钮无需滚动即可点到。
 - 延迟测试要看到 `consent.fixture` 才能发送。检查 2800、0、8000、5000 ms 各收到一次，顺序按 XCTest 实际执行为准。C 首次采纳、手改后 `preservedManual`、再改 1 分钟保留不离座与静音。A 和 C 两次回退分别记录 `terminalMs`、`renderMs`、`localVisibleMs`，最后一项均须 ≤3000。缺测单列，保留原话和两栏直到结束页。无需十批或额外实发。
 - 约 90 秒的[演示路线](../README.md#约-90-秒的离线演示)全程可离线。演示一句话时可在「设置 → 开发预览」选择「本机规则模拟」，现场明确说明。只有主动选择「用 AI 整理」并确认才发送，真实联调另按 [DeepSeek 说明](DEEPSEEK.md)操作。
 
@@ -27,7 +46,7 @@
 
 新版在用户打开联网核对页时初始化无缓存会话，此时不创建请求、不发送。确认后直接在后台任务发起和复核，主线程依请求 ID、当前页面和截止时间采纳。受控服务把第一次构造 Node `Response` 的成本放入完整模拟等待期间，仍按原延迟返回，再由代理正常校验。新增 `[fixture.timing]` 记录模拟服务各阶段耗时。未改生产代理、提示词、数量与否定校验、阅读位置或完整分句规则。60 秒空闲上限、2.8 秒上游、2.9 秒复核和 3 秒可见目标保持不变。
 
-### 本版验证记录
+### R9 前的本地验证记录
 
 - Windows / WSL Swift 6.0.3 核心定向测试 **Debug 145/145**（39 项计时、反馈与音频，106 项整理、校验及传输），**Release 96/96**（选取直接影响的子集）。计时与 24 小时边界使用注入时间。Windows Node.js 24.16.0 的 `node --test server/relay.test.mjs` **26/26**。
 - WSL 默认回环连接超时。切到无外网的独立回环后，第一次临时驱动在切换 A 时引用了旧模型，C 三步已通过，A 单独补测。修正驱动后完整复核四次请求，**C 2800 ms → 2829 ms 采纳，0 ms → 6 ms 保留手改，8000 ms → 2900 ms 回退，A 5000 ms → 2900 ms 回退**。结束页及 C 重启后原话、两栏保留。以上只测到 App 终态，未测 `localVisible`。真实模型调用为 0。

@@ -172,7 +172,7 @@ final class RecessUITests: XCTestCase {
 
     #if targetEnvironment(simulator)
     @MainActor
-    func testLargeTextConsentCancellationAndManualCard() {
+    func testLargeTextConsentCancellationAndManualCard() throws {
         let app = launchClean(largeText: true)
         assertHomeTime(5, in: app)
         XCTAssertTrue(app.staticTexts["home.greeting.ax5"].exists, "需要使用最大辅助字号")
@@ -189,11 +189,22 @@ final class RecessUITests: XCTestCase {
         XCTAssertEqual(app.textViews["home.note"].value as? String, note)
         tap("home.suggest", in: app)
         let nextAction = "核对第二列"
-        editNextAction(nextAction, in: app)
+        let progress = "已看第一列"
+        tap("card.edit", in: app)
+        try typeCardText(nextAction, into: "nextAction", in: app)
+        try typeCardText(progress, into: "progress", in: app)
+        attachScreen("Q8-大字号编辑两栏", in: app)
+        saveCard(in: app, expecting: [nextAction, progress, note])
+        let began = Date()
         tap("confirm.start", in: app)
+        assertCountdown(5, since: began, in: app)
         tap("resting.finish", in: app)
+        XCTAssertTrue(app.buttons["result.resume"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[nextAction].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[progress].exists)
         attachScreen("Q8-大字号返回卡", in: app)
+        tap("note.original", in: app)
+        XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
         tap("result.resume", in: app)
         assertHomeTime(5, in: app)
     }
@@ -251,18 +262,12 @@ final class RecessUITests: XCTestCase {
         XCTAssertLessThanOrEqual(terminal, 2900)
         attachScreen("C-2800 acceptedCard terminalMs=\(terminal)", in: app)
         tap("card.edit", in: app)
-        let fields = app.descendants(matching: .any)
-        let next = fields.matching(identifier: "card.nextAction").firstMatch
-        XCTAssertTrue(next.waitForExistence(timeout: 5))
-        next.tap()
-        next.typeText("再看批注")
-        let edited = try XCTUnwrap(next.value as? String)
-        XCTAssertTrue(edited.contains("再看批注"))
-        let progress = fields.matching(identifier: "card.progress").firstMatch
-        progress.tap()
-        progress.typeText("已圈出第一行")
-        tap("card.save", in: app)
-        XCTAssertTrue(next.waitForNonExistence(timeout: 5))
+        let edited = try typeCardText("再看批注", into: "nextAction",
+                                      existing: "接着看教材第 42 页图 3 下面那段", in: app)
+        let progress = "已圈出第一行"
+        try typeCardText(progress, into: "progress", in: app)
+        let expected = [edited, progress, original]
+        saveCard(in: app, expecting: expected)
 
         func correct(_ text: String) {
             let field = app.textFields["confirm.correction"]
@@ -271,7 +276,7 @@ final class RecessUITests: XCTestCase {
             sendToFixture(in: app)
         }
         func checkCard() {
-            for text in [edited, "已圈出第一行", original] {
+            for text in expected {
                 XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 5))
             }
         }
@@ -324,11 +329,13 @@ final class RecessUITests: XCTestCase {
     }
 
     @MainActor
-    func testManualReturnCardShowsNextActionAndPreservesOriginalNote() {
+    func testManualReturnCardShowsNextActionAndPreservesOriginalNote() throws {
         let app = launchClean()
         prepareSampleG(in: app)
         let nextAction = "核对第二列"
-        editNextAction(nextAction, in: app)
+        tap("card.edit", in: app)
+        try typeCardText(nextAction, into: "nextAction", in: app)
+        saveCard(in: app, expecting: [nextAction, note])
 
         tap("confirm.start", in: app)
         tap("resting.finish", in: app)
@@ -387,14 +394,55 @@ private extension RecessUITests {
         XCTAssertFalse(app.buttons["note.delete"].exists)
     }
 
-    func editNextAction(_ nextAction: String, in app: XCUIApplication) {
-        tap("card.edit", in: app)
-        // A vertically expanding SwiftUI TextField may expose a text view in XCTest.
-        let field = app.descendants(matching: .any).matching(identifier: "card.nextAction").firstMatch
-        tapElement(field, in: app)
-        field.typeText(nextAction)
+    @discardableResult
+    func typeCardText(_ text: String, into name: String, existing: String = "",
+                      in app: XCUIApplication) throws -> String {
+        let id = "card.\(name)"
+        let field = app.textViews[id]
+        // The sheet uses a Form. Scrolling the underlying confirmation page
+        // cannot expose a field obscured by the keyboard.
+        if name == "progress" && (!field.exists || !field.isHittable) {
+            let form = app.collectionViews.firstMatch
+            if form.exists { form.swipeUp() }
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "找不到 \(id)")
+        XCTAssertTrue(field.isHittable, "\(id) 无法点击")
+        if !existing.isEmpty { XCTAssertEqual(field.value as? String, existing) }
+
+        // A hittable frame does not imply keyboard focus. Aim at the first
+        // line of a blank editor or the trailing space of a prefilled card.
+        let focus = app.buttons["card.cancel.\(name)"]
+        let point = existing.isEmpty ? CGVector(dx: 0.2, dy: 0.25) : CGVector(dx: 0.9, dy: 0.65)
+        field.coordinate(withNormalizedOffset: point).tap()
+        guard focus.waitForExistence(timeout: 3) else {
+            attachScreen("\(id)-未获焦", in: app)
+            XCTFail("\(id) 点击后未获得焦点，未输入文字")
+            return ""
+        }
+        field.typeText(text)
+        let value = try XCTUnwrap(field.value as? String)
+        // The insertion point can vary with font metrics on a prefilled card.
+        if existing.isEmpty {
+            XCTAssertEqual(value, text)
+        } else {
+            XCTAssertTrue(value.contains(text))
+            XCTAssertEqual(value.replacingOccurrences(of: text, with: ""), existing)
+        }
+        let done = app.buttons["card.done"]
+        if done.exists && done.isHittable {
+            done.tap()
+            XCTAssertTrue(focus.waitForNonExistence(timeout: 3))
+        }
+        return value
+    }
+
+    func saveCard(in app: XCUIApplication, expecting values: [String]) {
         tap("card.save", in: app)
-        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["card.save"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.textViews["card.nextAction"].exists)
+        for value in values {
+            XCTAssertTrue(app.staticTexts[value].waitForExistence(timeout: 5))
+        }
     }
 
     func launchClean(largeText: Bool = false) -> XCUIApplication {

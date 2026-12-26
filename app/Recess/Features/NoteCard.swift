@@ -132,7 +132,7 @@ struct NoteCard: View {
 }
 
 private struct NoteEditor: View {
-    private enum Field: Hashable { case original, nextAction, progress }
+    private enum Field: String, Hashable { case original, nextAction, progress }
 
     let target: NoteEditTarget
     let model: RestViewModel
@@ -143,6 +143,7 @@ private struct NoteEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @FocusState private var focused: Field?
+    @ScaledMetric(relativeTo: .body) private var editorHeight: CGFloat = 66
 
     init(target: NoteEditTarget, model: RestViewModel, original: String) {
         self.target = target
@@ -153,27 +154,51 @@ private struct NoteEditor: View {
         _progress = State(initialValue: model.returnCard?.progress ?? "")
     }
 
+    private func cardField(_ field: Field, title: String, text: Binding<String>) -> some View {
+        let id = "card.\(field.rawValue)"
+        let active = focused == field
+        return Section {
+            TextEditor(text: text)
+                .focused($focused, equals: field)
+                .font(.body)
+                .frame(height: editorHeight)
+                .scrollContentBackground(.hidden)
+                .overlay(alignment: .topLeading) {
+                    if text.wrappedValue.isEmpty {
+                        Text("选填")
+                            .foregroundStyle(RecessStyle.muted)
+                            .padding(.horizontal, 5).padding(.vertical, 8)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(RecessStyle.green, lineWidth: active ? 2 : 0)
+                        .padding(-4)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .accessibilityLabel(Text(title))
+                .accessibilityHint("选填")
+                .accessibilityIdentifier(id)
+        } header: {
+            Text(title)
+                .foregroundStyle(active ? RecessStyle.green : RecessStyle.muted)
+        } footer: {
+            if field == .progress {
+                Text("两项都清空后保存，就会恢复显示原话。")
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading) {
                 if target == .card {
                     Form {
-                        Section("回来第一步（选填）") {
-                            TextField("接下来想做什么？", text: $nextAction, axis: .vertical)
-                                .focused($focused, equals: .nextAction)
-                                .accessibilityLabel("回来第一步")
-                                .accessibilityIdentifier("card.nextAction")
-                        }
-                        Section {
-                            TextField("刚才做到哪里了？", text: $progress, axis: .vertical)
-                                .focused($focused, equals: .progress)
-                                .accessibilityLabel("已知进度")
-                                .accessibilityIdentifier("card.progress")
-                        } header: {
-                            Text("刚才的进度（选填）")
-                        } footer: {
-                            Text("两项都清空后保存，就会恢复显示原话。")
-                        }
+                        cardField(.nextAction, title: "回来第一步", text: $nextAction)
+                        cardField(.progress, title: "刚才的进度", text: $progress)
                         Section("原话") { Text(verbatim: original) }
                     }
                     .scrollDismissesKeyboard(.interactively)
@@ -197,8 +222,15 @@ private struct NoteEditor: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("完成") { focused = nil }
+                        .accessibilityIdentifier(target == .card ? "card.done" : "note.done")
                 }
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        // The navigation bar stays visible even if the keyboard
+                        // scrolls the focused section's header off screen.
+                        .accessibilityIdentifier(target == .card
+                            ? "card.cancel.\(focused?.rawValue ?? "idle")" : "note.cancel")
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         if target == .card {

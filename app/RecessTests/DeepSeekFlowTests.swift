@@ -352,6 +352,30 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledConsentKeepsBothManualFieldsOfflineUntilResume() async throws {
+        let spy = RecordingCloud()
+        let model = RestViewModel(store: store, assistant: spy, cloud: spy)
+        let note = "别开声音。回来核对表格第二列。"
+        let card = ReturnCard(progress: "已看第一列", nextAction: "核对第二列")
+        model.editNote(note)
+        model.requestDeepSeek()
+        let cancelled = try XCTUnwrap(model.consent?.id)
+        model.dismissConsent()
+        model.sendOnce(cancelled)
+        XCTAssertNil(model.consent)
+        XCTAssertEqual(model.draft.note, note)
+        model.suggest(simulate: false)
+        model.editCard(card)
+        completeRest(model, minutes: 5, note: note, card: card)
+        XCTAssertEqual(model.page, .home)
+        XCTAssertEqual(model.draft.minutes, 5)
+        XCTAssertFalse(model.draft.hasNote)
+        XCTAssertNil(model.returnCard)
+        let calls = await spy.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    @MainActor
     func testDefaultCanBePrefilledButExplicitFiveAndCancellationAreRespected() async throws {
         let spy = RecordingCloud()
         let model = RestViewModel(store: store, cloud: spy)
