@@ -82,17 +82,20 @@ final class RestViewModel {
 
     private(set) var page = Page.home
     private(set) var plan = RestPlan.quiet
-    var draft = RestDraft() {
+    private(set) var pendingLocalMinutes: Int?
+    var draft = RestDraft.fresh {
         didSet {
             guard draft != oldValue else { return }
             cancelRequest()
             preview = nil
             previewNotice = nil
+            if draft.minutes != nil { pendingLocalMinutes = nil }
             if oldValue.note != draft.note {
                 draftCard = nil
                 hasManualCard = false
                 if draft.excludesStretch { draft.excludesStretch = false }
             }
+            if page == .home { selectPlan() }
         }
     }
     var previewMode = PreviewMode.off {
@@ -112,7 +115,10 @@ final class RestViewModel {
     var reminderDate: Date? { page == .resting ? session?.endAt : nil }
     var personalized: Bool { archive.history != nil }
     var historyCount: Int { archive.history?.count ?? 0 }
-    var matchesHistory: Bool { archive.history?.preferred(for: conditions) == plan }
+    private var historyPick: RestPlan? {
+        archive.history?.preferred(for: conditions, excludingView: excludedView)
+    }
+    var matchesHistory: Bool { historyPick == plan }
     var canSwap: Bool { options.count > 1 }
 
     private var options: [RestPlan] {
@@ -138,20 +144,65 @@ final class RestViewModel {
         }
     }
 
-    func suggest() {
+    func chooseMinutes(_ minutes: Int) {
+        guard page == .home, RestDraft.localMinutes.contains(minutes) else { return }
+        var updated = draft
+        updated.minutes = minutes
+        updated.usesDefaultDuration = false
+        draft = updated
+    }
+
+    func toggleFeeling(_ feeling: RestFeeling) {
+        guard page == .home else { return }
+        var selected = draft.feelings
+        if !selected.insert(feeling).inserted { selected.remove(feeling) }
+        draft.setFeelings(selected)
+    }
+
+    func clearFeelings() {
+        guard page == .home else { return }
+        draft.setFeelings([])
+    }
+
+    func startPendingLocal() {
+        guard page == .home, draft.minutes == nil, let minutes = pendingLocalMinutes else { return }
+        chooseMinutes(minutes)
+        start()
+    }
+
+    func suggest(simulate: Bool = true) {
         guard page == .home, !options.isEmpty else { return }
         dismissConsent()
-        selectPlan()
-        page = .confirm
-        if draft.hasNote && previewMode != .off {
+        if simulate && draft.hasNote && draft.supportsAssistance && previewMode != .off {
+            guard let snapshot = initialSelection(PreviewAssistant.requestedDuration(in: draft.note)) else { return }
+            draft = snapshot
+            page = .confirm
             analyze(AssistanceRequest(draft: draft))
+        } else {
+            page = .confirm
         }
     }
 
+    private func initialSelection(_ duration: BreakDuration) -> RestDraft? {
+        var snapshot = draft
+        if snapshot.usesDefaultDuration, duration != .unspecified {
+            snapshot.minutes = duration.value
+            snapshot.usesDefaultDuration = false
+            guard snapshot.supportsAssistance else {
+                reselectDuration(keeping: snapshot)
+                return nil
+            }
+        }
+        return snapshot
+    }
+
     func requestDeepSeek() {
-        guard page == .home, draft.hasNote, !options.isEmpty, previewMode == .off,
+        guard page == .home, draft.hasNote, draft.supportsAssistance, previewMode == .off,
               consent == nil else { return }
-        consent = DeepSeekConsent(request: AssistanceRequest(draft: draft))
+        let duration = PreviewAssistant.requestedDuration(in: draft.note)
+        guard let snapshot = initialSelection(duration) else { return }
+        if cloud is DeepSeekAssistant { DeepSeekAssistant.prepareTransport() }
+        consent = DeepSeekConsent(request: AssistanceRequest(draft: snapshot), duration: duration)
     }
 
     func dismissConsent() {
@@ -162,7 +213,12 @@ final class RestViewModel {
         guard let snapshot = consent, snapshot.id == id else { return }
         dismissConsent()
         guard applyLocalLimits(snapshot.request) else { return }
-        if page == .home { suggest() } else { keepOriginal() }
+        if page == .home {
+            draft = snapshot.request.draft
+            suggest(simulate: false)
+        } else {
+            keepOriginal()
+        }
     }
 
     func sendOnce(_ id: UUID) {
@@ -170,7 +226,10 @@ final class RestViewModel {
         let tapped = ContinuousClock.now
         dismissConsent()
         if snapshot.request.correction == nil {
-            guard page == .home, draft == snapshot.request.draft else { return }
+            // Any draft edit already invalidates consent. Adopt the duration
+            // shown on the sheet only after this explicit decision.
+            guard page == .home, snapshot.request.draft.supportsAssistance else { return }
+            draft = snapshot.request.draft
             selectPlan()
             page = .confirm
         } else {
@@ -187,7 +246,12 @@ final class RestViewModel {
         var updated = request.draft
         guard let correction = request.correction else { return updated }
         let limits = PreviewAssistant().interpret(AssistanceRequest(draft: RestDraft(note: correction)))
-        updated.minutes = limits.minutes ?? updated.minutes
+        if let minutes = limits.minutes {
+            updated.minutes = minutes
+            updated.usesDefaultDuration = false
+        } else if PreviewAssistant.requestedDuration(in: correction) == .invalid {
+            updated.minutes = nil
+        }
         if limits.movement == .stay {
             updated.canLeave = false
             updated.wantsWalk = false
@@ -205,7 +269,7 @@ final class RestViewModel {
     private func applyLocalLimits(_ request: AssistanceRequest, keepUnchangedPreview: Bool = false) -> Bool {
         guard request.correction != nil else { return true }
         let updated = tightenedDraft(for: request)
-        guard let minutes = updated.minutes, RestDraft.durations.contains(minutes) else {
+        guard updated.supportsAssistance else {
             reselectDuration(keeping: updated)
             return false
         }
@@ -221,16 +285,24 @@ final class RestViewModel {
         var updated = confirmed
         updated.minutes = nil
         draft = updated
-        previewNotice = "更正的时长不在可选范围内，请重新选择 1、3 或 5 分钟。"
+        pendingLocalMinutes = confirmed.minutes.flatMap { RestDraft.localMinutes.contains($0) ? $0 : nil }
+        previewNotice = pendingLocalMinutes == nil
+            ? "请重新选择 1～30 分钟的整数时长。"
+            : "未发送。可以按原话在本机休息，或重选 1、3、5 分钟用 AI 整理。"
     }
 
     private func selectPlan() {
-        if let preferred = archive.history?.preferred(for: conditions), options.contains(preferred) {
+        let choices = options
+        if conditions.quietRequested {
+            plan = .quiet
+        } else if let explicit = choices.first, explicit == .guide || explicit == .walk {
+            plan = explicit
+        } else if let preferred = historyPick {
             plan = preferred
-        } else if let first = preview?.first, options.contains(first) {
+        } else if let first = preview?.first, choices.contains(first) {
             plan = first
         } else {
-            plan = options.first ?? .quiet
+            plan = choices.first ?? .quiet
         }
     }
 
@@ -241,7 +313,7 @@ final class RestViewModel {
         current.note = draft.note
         let request = AssistanceRequest(draft: current, correction: correction)
         if usingDeepSeek {
-            consent = DeepSeekConsent(request: request)
+            consent = DeepSeekConsent(request: request, duration: PreviewAssistant.requestedDuration(in: correction))
         } else if applyLocalLimits(request, keepUnchangedPreview: true) {
             // Skip, direct start and editing must see the new restrictions
             // even if they happen before the analysis task gets to run.
@@ -287,65 +359,81 @@ final class RestViewModel {
             // main actor and rendering can still add measurable delay.
             do { try await Task.sleep(until: deadline, tolerance: .zero, clock: .continuous) }
             catch { return }
-            self?.fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
+            self?.expire(id: id)
         }
-        work = Task { @MainActor [weak self] in
+        // Dispatch the authorized work immediately. Waiting for the sheet and
+        // navigation changes on the main actor can eat into the review budget.
+        work = Task.detached(priority: .userInitiated) { [weak self] in
+            let result: Result<CheckedSuggestion, Error>
             do {
                 try Task.checkCancellation()
                 guard ContinuousClock.now < deadline else {
-                    self?.fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
+                    await self?.expire(id: id)
                     return
                 }
-                let checked = try await provider.checkedSuggestion(request, mode: mode, online: online)
-                guard let self, pendingID == id, page == .confirm else { return }
-                guard ContinuousClock.now < deadline else {
-                    fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
-                    return
-                }
-                let noTask = checked.card?.isEmpty == true && !hasManualCard
-                record(hasManualCard ? .preservedManual : (noTask ? .acceptedNoTask : .acceptedCard))
-                cancelRequest()
-                // Keep corrections even if the note is deleted or the user returns
-                // to the controls. Do not copy the note-free working draft as-is.
-                if request.correction != nil {
-                    var updated = checked.conditions
-                    updated.note = draft.note
-                    draft = updated
-                }
-                preview = checked
-                if !hasManualCard { draftCard = checked.card }
-                if online && noTask {
-                    previewNotice = "没有明确的学习进度或下一步，已保留原话。"
-                }
-                selectPlan()
-            } catch let reason as SuggestionRejection {
-                self?.fallback(id: id, event: .rejected, reason: reason,
-                               notice: "未能核实整理结果，已切回本地方案。")
-            } catch CorrectionIssue.unsupportedDuration {
-                guard let self, pendingID == id else { return }
-                record(.unsupportedDuration)
-                reselectDuration(keeping: tightenedDraft(for: request))
-            } catch CorrectionIssue.noChanges {
-                guard let self, pendingID == id else { return }
-                if online {
-                    fallback(id: id, event: .noChanges, notice: "无法确认新条件，已改为静休。可点「修改条件」手动调整。")
-                    return
-                }
-                cancelRequest()
-                previewNotice = "没识别到新的条件，已保留原方案。也可以点「修改条件」手动调整。"
-            } catch DeepSeekAssistant.Failure.tooLong {
-                self?.fallback(id: id, event: .invalidInput, notice: "内容过长，未发送。可缩短留言后重试。")
-            } catch DeepSeekAssistant.Failure.relayTimeout {
-                self?.fallback(id: id, event: .relayTimeout, notice: "等待超时，已切回本地方案。")
-            } catch let error as URLError where error.code == .timedOut {
-                self?.fallback(id: id, event: .transportTimeout, notice: "等待超时，已切回本地方案。")
-            } catch is URLError {
-                self?.fallback(id: id, event: .transportFailure, notice: "未连上整理服务，请检查 Mac 上的本地代理。")
-            } catch DeepSeekAssistant.Failure.unavailable {
-                self?.fallback(id: id, event: .relayFailure, notice: "整理未完成，请在 Mac 代理终端查看失败原因。")
+                result = .success(try await provider.checkedSuggestion(request, mode: mode, online: online))
             } catch {
-                self?.fallback(id: id, event: .decodingFailure, notice: "整理未完成，已切回本地方案。")
+                result = .failure(error)
             }
+            guard !Task.isCancelled else { return }
+            await self?.resolve(result, request: request, id: id, deadline: deadline)
+        }
+    }
+
+    @MainActor
+    private func expire(id: UUID) {
+        fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
+    }
+
+    @MainActor
+    private func resolve(_ result: Result<CheckedSuggestion, Error>, request: AssistanceRequest,
+                         id: UUID, deadline: ContinuousClock.Instant) {
+        guard pendingID == id, page == .confirm else { return }
+        guard ContinuousClock.now < deadline else { return expire(id: id) }
+        let online = sendingOnline
+        do {
+            let checked = try result.get()
+            let noTask = checked.card?.isEmpty == true && !hasManualCard
+            record(hasManualCard ? .preservedManual : (noTask ? .acceptedNoTask : .acceptedCard))
+            cancelRequest()
+            // Keep corrections even if the note is deleted or the user returns
+            // to the controls. Do not copy the note-free working draft as-is.
+            if request.correction != nil {
+                var updated = checked.conditions
+                updated.note = draft.note
+                draft = updated
+            }
+            preview = checked
+            if !hasManualCard { draftCard = checked.card }
+            if online && noTask {
+                previewNotice = "没有明确的学习进度或下一步，已保留原话。"
+            }
+            selectPlan()
+        } catch let reason as SuggestionRejection {
+            fallback(id: id, event: .rejected, reason: reason,
+                     notice: "未能核实整理结果，已切回本地方案。")
+        } catch CorrectionIssue.unsupportedDuration {
+            record(.unsupportedDuration)
+            reselectDuration(keeping: tightenedDraft(for: request))
+        } catch CorrectionIssue.noChanges {
+            if online {
+                fallback(id: id, event: .noChanges, notice: "无法确认新条件，已改为静休。可点「修改条件」手动调整。")
+                return
+            }
+            cancelRequest()
+            previewNotice = "没识别到新的条件，已保留原方案。也可以点「修改条件」手动调整。"
+        } catch DeepSeekAssistant.Failure.tooLong {
+            fallback(id: id, event: .invalidInput, notice: "内容过长，未发送。可缩短留言后重试。")
+        } catch DeepSeekAssistant.Failure.relayTimeout {
+            fallback(id: id, event: .relayTimeout, notice: "等待超时，已切回本地方案。")
+        } catch let error as URLError where error.code == .timedOut {
+            fallback(id: id, event: .transportTimeout, notice: "等待超时，已切回本地方案。")
+        } catch is URLError {
+            fallback(id: id, event: .transportFailure, notice: "未连上整理服务，请检查 Mac 上的本地代理。")
+        } catch DeepSeekAssistant.Failure.unavailable {
+            fallback(id: id, event: .relayFailure, notice: "整理未完成，请在 Mac 代理终端查看失败原因。")
+        } catch {
+            fallback(id: id, event: .decodingFailure, notice: "整理未完成，已切回本地方案。")
         }
     }
 
@@ -399,22 +487,23 @@ final class RestViewModel {
         previewNotice = nil
         if !hasManualCard { draftCard = nil }
         page = .home
+        selectPlan()
     }
 
     func swap() {
         let choices = options
-        guard page == .confirm, let index = choices.firstIndex(of: plan) else { return }
+        guard page == .confirm || page == .home, let index = choices.firstIndex(of: plan) else { return }
         plan = choices[(index + 1) % choices.count]
     }
 
     func excludeDistantView() {
-        guard page == .confirm, plan == .view else { return }
+        guard page == .confirm || page == .home, plan == .view else { return }
         excludedView = true
-        plan = options.first ?? .quiet
+        selectPlan()
     }
 
     func start(timerOnly: Bool = false) {
-        guard page == .confirm || (page == .home && timerOnly),
+        guard page == .confirm || page == .home,
               session == nil else { return }
         if preparing { keepOriginal() }
         guard var active = RestSession(draft: conditions, plan: timerOnly ? .timer : plan, now: now()) else {
@@ -425,8 +514,9 @@ final class RestViewModel {
         var next = archive
         next.session = active
         guard save(next) else { return }
-        draft = RestDraft()
+        cancelRequest()
         page = .resting
+        draft = RestDraft()
     }
 
     /// Called on cold launch, when returning from the background and at deadlines.
@@ -509,19 +599,19 @@ final class RestViewModel {
         guard enabled != personalized else { return }
         var next = archive
         next.history = enabled ? FeedbackHistory() : nil
-        save(next)
+        if save(next) { selectPlan() }
     }
 
     func clearHistory() {
         guard personalized else { return }
         var next = archive
         next.history = FeedbackHistory()
-        save(next)
+        if save(next) { selectPlan() }
     }
 
     private func resetHome() {
         excludedView = false
-        draft = RestDraft()
+        draft = .fresh
         plan = .quiet
         page = .home
     }

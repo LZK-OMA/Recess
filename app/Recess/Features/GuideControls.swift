@@ -6,6 +6,7 @@ import SwiftUI
 struct GuideControls: View {
     let session: RestSession
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var narrator: AVSpeechSynthesizer?
     @State private var lastCue: Int?
     @State private var message: String?
@@ -31,21 +32,27 @@ struct GuideControls: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack {
+            let controls = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+            controls {
                 Button {
                     if playing { stop(pausing: true) } else { play() }
                 } label: {
                     Label(playing ? "暂停引导" : paused ? "继续引导" : "播放引导",
                           systemImage: playing ? "pause.fill" : "play.fill")
+                        .frame(minHeight: 36)
                 }
-                .frame(minHeight: 44)
+                .accessibilityIdentifier("guide.toggle")
                 if playing || paused {
-                    Button("停止引导") { stop(pausing: false) }.frame(minHeight: 44)
+                    Button("停止引导") { stop(pausing: false) }
+                        .frame(minHeight: 44).accessibilityIdentifier("guide.stop")
                 }
             }
             .buttonStyle(.bordered)
-            Text(message ?? (playing ? "每隔半分钟会听到一句提示" : "请戴上耳机。使用蓝牙时，每次播放都需确认设备。"))
+            Text(message ?? (playing ? "每隔半分钟会听到一句提示" : "当前静音。戴上耳机后可手动播放，蓝牙耳机需确认设备。"))
                 .font(.footnote).foregroundStyle(RecessStyle.muted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
         .alert("这是你戴着的蓝牙耳机吗？", isPresented: $showingConfirmation,

@@ -1,10 +1,54 @@
 # Recess · iOS 开发交接
 
-**当前进度 · 2026-12-27**　第七轮 Mac 轻量回归已通过，版本为 `main` 的 `4a7628a`。同济网关 `DeepSeek-V4.1-Flash` 真实发送 **6/6 有效**，其中 A/E **4/4**。代理拒绝、App 拒绝、上游超时均为 0 次。**真实异常回退未触发（0/0）**。
+## v1.2 模拟器交付 · 2026-12-27
+
+本版以 `0c6aee5` 为基线，按 [PRD v1.2](PRD.md) 改版。Mac 验收时请从 GitHub 拉取 `main`，核对 R9 指令中的完整提交号。版本识别点为 05:00、时长「更多」、首屏「开始休息」「只计时」和折叠留言。
+
+### 可转发给 dsh
+
+> 在干净的 `main` 分支执行 `git pull --ff-only origin main`，核对 `git rev-parse HEAD` 后，在仓库根目录执行 `bash server/test-demo.sh`。用 Xcode 16+、iOS 18+ 的 iPhone 16 Pro 模拟器、Node.js 22+，不需要真机、密钥或线上代理。先跑普通 Debug 的 11 项 UI 和 3 项单测，再由脚本调用 `bash server/test-fallback.sh` 跑两个用例。请回传两个临时目录里的日志、结果包和首个失败位置。演示前用 Xcode 打开 `app/Recess.xcodeproj`，选普通 Debug、Recess 和 iPhone 16 Pro，按 ⌘R。
+
+- 普通 Debug 按 [Q1～Q8](PRD.md#71-本次改版必过路径) 核对首页、启动、时长、恢复、多选、反馈、留言和授权。测试用独立存档。Q8 注入最大辅助字号并检查实际环境标记。默认字号留一张首屏截图，人工确认两个按钮无需滚动即可点到。
+- 延迟测试要看到 `consent.fixture` 才能发送。检查 2800、0、8000、5000 ms 各收到一次，顺序按 XCTest 实际执行为准。C 首次采纳、手改后 `preservedManual`、再改 1 分钟保留不离座与静音。A 和 C 两次回退分别记录 `terminalMs`、`renderMs`、`localVisibleMs`，最后一项均须 ≤3000。缺测单列，保留原话和两栏直到结束页。无需十批或额外实发。
+- 约 90 秒的[演示路线](../README.md#约-90-秒的离线演示)全程可离线。演示一句话时可在「设置 → 开发预览」选择「本机规则模拟」，现场明确说明。只有主动选择「用 AI 整理」并确认才发送，真实联调另按 [DeepSeek 说明](DEEPSEEK.md)操作。
+
+### 本版行为与回归边界
+
+| 入口 | 实现与检查 |
+| --- | --- |
+| 开始 | 仅新一轮用 `RestDraft.fresh`。时长滚轮暂存选择，确定后才改草稿。1～30 分钟都能本机静休、只计时、带原话和手改卡。原有截止时间恢复、24 小时过期、静音延长 60 秒沿用同一份快照 |
+| 感受 | 常用四项，更多四项，按可行性与固定优先序推荐。只想安静优先。排除看远后重排，理由使用同一份可选集合。多选及无精确映射的感受留在草稿里，旧单状态协议、存档和历史键不变 |
+| 留言 | 默认未手选时可按明确休息分句预填，手点 5 分钟同样算手选。取消不应用改口。2 分钟改口可本机开始或保留限制重选，绝不发这条改口。改动原话会清除关联卡，改条件保留手改卡。输入框支持系统粘贴，未添加语音入口 |
+| 计时与结束 | 只根据截止时间计时。通知文案区分关闭、拒绝和已排程。耳机引导仍须手动播放。结束页先显示下一步，再显示进度，只有原话时直接显示，无任务不画空卡 |
+
+### R8 反馈与处理
+
+仓库外 `../测试/Recess-Test-R8-fast-0c6aee5-V48E1A/` 的 `反馈.md`、`fixture.log`、`ui.log` 对应旧提交。Swift 定向 8/8，Xcode UI 1/2。A 5000 ms 回退为 2901 + 22 = **2923 ms 可见**。C 2800 ms 正常对照在 2901 ms 触发 `clientDeadline`，2917 ms 看到静休，未采纳。后续 0 和 8000 ms 请求均未到达。R8 没有证据能确定是哪个阶段吃掉了余量。
+
+新版在用户打开联网核对页时初始化无缓存会话，此时不创建请求、不发送。确认后直接在后台任务发起和复核，主线程依请求 ID、当前页面和截止时间采纳。受控服务把第一次构造 Node `Response` 的成本放入完整模拟等待期间，仍按原延迟返回，再由代理正常校验。新增 `[fixture.timing]` 记录模拟服务各阶段耗时。未改生产代理、提示词、数量与否定校验、阅读位置或完整分句规则。60 秒空闲上限、2.8 秒上游、2.9 秒复核和 3 秒可见目标保持不变。
+
+### 本版验证记录
+
+- Windows / WSL Swift 6.0.3 核心定向测试 **Debug 145/145**（39 项计时、反馈与音频，106 项整理、校验及传输），**Release 96/96**（选取直接影响的子集）。计时与 24 小时边界使用注入时间。Windows Node.js 24.16.0 的 `node --test server/relay.test.mjs` **26/26**。
+- WSL 默认回环连接超时。切到无外网的独立回环后，第一次临时驱动在切换 A 时引用了旧模型，C 三步已通过，A 单独补测。修正驱动后完整复核四次请求，**C 2800 ms → 2829 ms 采纳，0 ms → 6 ms 保留手改，8000 ms → 2900 ms 回退，A 5000 ms → 2900 ms 回退**。结束页及 C 重启后原话、两栏保留。以上只测到 App 终态，未测 `localVisible`。真实模型调用为 0。
+- SwiftUI、App、XCTest 已做 iOS 模拟器目标语法解析，另对 Domain 和 RestCopy 做 Swift 类型检查。`bash -n` 已查两个验收脚本。**未在本机运行 Xcode 编译、模拟器 UI、通知横幅、真实耳机或学生试用。** 无需等真机，优先关注模拟器滚轮、最大字号、菜单与键盘可达性和 R8 回退可见时间。
+
+```sh
+swift test --package-path app --filter 'RestDraftTests|RestSessionTests|RestViewModelTests|FeedbackHistoryTests|GuideScriptTests|AudioRoutePolicyTests'
+swift test --package-path app --filter 'AssistanceFlowTests|DeepSeekFlowTests|RelayTransportTests|PreviewAssistantTests|SuggestionReviewTests|ValidationRegressionTests'
+swift test --package-path app -c release --filter 'RestDraftTests|RestSessionTests|RestViewModelTests|FeedbackHistoryTests|GuideScriptTests|AudioRoutePolicyTests|AssistanceFlowTests|DeepSeekFlowTests|RelayTransportTests'
+git diff --check
+```
+
+## 历史交接与证据
+
+以下保留改版前的轮次、旧入口和当时的复测安排。当前交付按上面的 v1.2 流程执行。
+
+**第七轮 Mac 轻量回归**　版本为 `main` 的 `4a7628a`。同济网关 `DeepSeek-V4.1-Flash` 真实发送 **6/6 有效**，其中 A/E **4/4**。代理拒绝、App 拒绝、上游超时均为 0 次。**真实异常回退未触发（0/0）**。
 
 **90% 目标仍待正式验证。** 最近一次完整验收是第六轮 `f72cc56` 的 **40/50（80%）**。第七轮只有 3 种不同的发送内容，集中检查 A/E，未覆盖 F。两轮分开统计，不能用 6/6 推算整体有效率。正式门槛仍为十批有任务首次有效 ≥45/50。
 
-**下一会话从这里开始**　在 Mac 仓库根目录运行 `bash server/test-fallback.sh`，只跑[两个增量 UI 用例](DEEPSEEK.md#延迟与手改卡增量测试)，四次本机模拟请求，零次真实调用。核对 5 秒和 8 秒延迟下的可见时间与手改卡截图。日常按[轻量测试策略](#后续轻量测试策略)只测改动。正式判断 90% 时再跑十批验收。
+**当时的验证安排**　在 Mac 仓库根目录运行 `bash server/test-fallback.sh`，只跑[两个增量 UI 用例](DEEPSEEK.md#延迟与手改卡增量测试)。R8 实际中断情况见上。正式判断 90% 时再跑十批验收。
 
 ## 第七轮后开发与本地验证
 

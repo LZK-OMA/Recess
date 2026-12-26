@@ -1,7 +1,31 @@
 import Foundation
 
+/// A malformed explicit limit must not fall through to the previous duration.
+enum BreakDuration: Equatable {
+    case unspecified, invalid, minutes(Int)
+
+    var value: Int? {
+        if case .minutes(let value) = self { return value }
+        return nil
+    }
+
+    var needsReselection: Bool {
+        switch self {
+        case .unspecified: false
+        case .invalid: true
+        case .minutes(let value): !RestDraft.assistantMinutes.contains(value)
+        }
+    }
+}
+
 /// 本机演示用的中文规则。只引用原文，不联网，也不为问题生成答案。
 struct PreviewAssistant: RestAssistant {
+    /// Only an unambiguous break clause may change a fresh five-minute draft.
+    static func requestedDuration(in text: String) -> BreakDuration {
+        guard text.utf8.count <= 8192, text.contains("分钟") else { return .unspecified }
+        return ParsedNote(text).signals.duration
+    }
+
     func analyze(_ request: AssistanceRequest) async throws -> AssistanceReply {
         try Task.checkCancellation()
         return interpret(request)
@@ -229,7 +253,8 @@ private struct BreakSignals {
     var movement: MovementIntent?
     var guide: Bool?
     var need: RestNeed?
-    var minutes: Int?
+    var duration = BreakDuration.unspecified
+    var minutes: Int? { duration.value }
     var isRecognized = false
     var declinesActivity = false
 
@@ -267,7 +292,7 @@ private struct BreakSignals {
             need = .mood
         }
 
-        minutes = Self.duration(in: text)
+        duration = Self.duration(in: text)
         isRecognized = movement != nil || guide != nil || need != nil || minutes != nil
             || permission || walking || text.mentions("耳机", "想休息", "想歇")
     }
@@ -285,19 +310,29 @@ private struct BreakSignals {
         }
     }
 
-    private static func duration(in text: String) -> Int? {
+    private static func duration(in text: String) -> BreakDuration {
         let parts = text.components(separatedBy: "分钟")
-        guard parts.count == 2 else { return nil }
+        guard parts.count == 2 else { return .unspecified }
         let before = parts[0].trimmingCharacters(in: .whitespaces)
-        guard let number = before.range(of: #"[0-9一二两三四五六七八九十]+$"#, options: .regularExpression) else {
-            return nil
+        let pattern = #"(?:[-−负]\s*)?[0-9零一二两三四五六七八九十]+(?:[.点][0-9零一二三四五六七八九]+)?$"#
+        guard let number = before.range(of: pattern, options: .regularExpression) else {
+            return .unspecified
         }
         let prefix = String(before[..<number.lowerBound]).trimmingCharacters(in: .whitespaces)
-        guard !["第", "不是", "不要", "点", "."].contains(where: { prefix.hasSuffix($0) }) else { return nil }
+        let clause = prefix.components(separatedBy: "，").last ?? ""
+        let lead = #"^我?(现在|这次|时间|时长)?(就|想要?|要|先|只|还|再|请|帮我)?(能|可以|先|再)?"#
+        let action = #"(歇|休息|放松|剩下?|有|改成|改为|调整到|调整为|定为|设为|给我|留|还有|想要|要|只有|还剩下?)$"#
+        guard clause.isEmpty || clause.matches(lead + action),
+              !parts[1].matches(#"^\s*(课|视频|音频|的课|的引导|后再|前|半)"#) else { return .unspecified }
         let token = String(before[number])
-        let numerals = ["一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
+        let numerals = ["零": 0, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
                         "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
-        return Int(token) ?? numerals[token]
+        if token.hasPrefix("-") { return .invalid }
+        if let value = Int(token) ?? numerals[token] { return .minutes(value) }
+        let digits = token.components(separatedBy: "十")
+        guard digits.count == 2, let tens = digits[0].isEmpty ? 1 : numerals[digits[0]],
+              let units = digits[1].isEmpty ? 0 : numerals[digits[1]] else { return .invalid }
+        return .minutes(tens * 10 + units)
     }
 }
 

@@ -6,12 +6,26 @@ final class RestDraftTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_700_000_000)
 
     func testUnsupportedDurationsCannotStartEvenInTimerMode() {
-        for duration in [nil, -1, 0, 2, 4, 6] as [Int?] {
+        for duration in [nil, -1, 0, 31, Int.max] as [Int?] {
             let draft = RestDraft(minutes: duration)
             XCTAssertTrue(draft.offers.isEmpty)
             for plan in RestPlan.allCases {
                 XCTAssertNil(RestSession(draft: draft, plan: plan, now: start))
             }
+        }
+    }
+
+    func testEveryLocalMinuteHasOnlyItsPermittedPlans() {
+        for m in 1...30 {
+            let draft = RestDraft(minutes: m, need: .stiff, canLeave: true, wantsWalk: true, wantsGuide: true)
+            XCTAssertTrue(RestPlan.quiet.supports(minutes: m))
+            XCTAssertTrue(RestPlan.timer.supports(minutes: m))
+            XCTAssertEqual(RestPlan.view.supports(minutes: m), [1, 3, 5].contains(m))
+            XCTAssertEqual(RestPlan.ease.supports(minutes: m), [1, 3].contains(m))
+            XCTAssertEqual(RestPlan.walk.supports(minutes: m), [3, 5].contains(m))
+            XCTAssertEqual(RestPlan.guide.supports(minutes: m), [3, 5].contains(m))
+            XCTAssertEqual(draft.supportsAssistance, [1, 3, 5].contains(m))
+            if !draft.supportsAssistance { XCTAssertEqual(draft.offers, [.quiet]) }
         }
     }
 

@@ -25,7 +25,15 @@ struct RecessApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-recess-ui-testing-ax5") {
+                RestFlow(model: model, reminders: reminders).dynamicTypeSize(.accessibility5)
+            } else {
+                RestFlow(model: model, reminders: reminders)
+            }
+            #else
             RestFlow(model: model, reminders: reminders)
+            #endif
         }
     }
 }
@@ -60,7 +68,8 @@ private struct RestFlow: View {
                 SuggestionView(model: model)
             case .resting:
                 if let session = model.session {
-                    RestingView(model: model, session: session, remindersNotice: reminders.notice)
+                    RestingView(model: model, session: session,
+                                remindersNotice: reminders.restingNotice(for: session.endAt))
                 }
             case .result:
                 if let session = model.session {
@@ -90,6 +99,9 @@ private struct RestFlow: View {
         }
         .onChange(of: model.reminderDate, initial: true) { _, date in
             reminders.update(endAt: date)
+        }
+        .task(id: phase) {
+            if phase == .active { await reminders.refreshAuthorization() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             model.refresh()

@@ -35,14 +35,24 @@ const fetchImpl = async (_, { body, signal }) => {
     ? delayedCase(JSON.parse(JSON.parse(body).messages[1].content))
     : [0, sampleA];
   if (delays) console.log(`[fixture] delayMs=${ms}`);
-  if (ms) await delay(ms, undefined, { signal });
-  return Response.json({
+  // Constructing Node's first Response lazily loads the Fetch implementation.
+  // Prepare it during the simulated wait. Always wait the full configured delay
+  // before handing anything to the relay for its normal validation.
+  const wait = ms ? delay(ms, undefined, { signal }) : null;
+  const response = Response.json({
     choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(reply) } }]
   });
+  if (wait) await wait;
+  return response;
 };
 
 // Only this mock outlives the App deadline. Production retains its 2.8 s cap.
-const server = createRelay({ apiKey: 'fixture-only', fetchImpl, timeoutMs: delays ? 10000 : undefined });
+const server = createRelay({
+  apiKey: 'fixture-only', fetchImpl, timeoutMs: delays ? 10000 : undefined,
+  onTiming: delays ? ({ outcome, headersMs, checkedMs, totalMs }) => {
+    console.log(`[fixture.timing] outcome=${outcome} headersMs=${headersMs} checkedMs=${checkedMs} totalMs=${totalMs}`);
+  } : undefined
+});
 server.listen(18787, '127.0.0.1', () => {
   const mode = delays ? 'A/C 延迟测试' : '样本 A';
   console.log(`测试服务已监听 http://127.0.0.1:18787/v1/rest，${mode}，不访问 DeepSeek。`);

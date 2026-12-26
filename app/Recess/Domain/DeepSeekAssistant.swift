@@ -7,6 +7,12 @@ import FoundationNetworking
 struct DeepSeekConsent: Identifiable {
     let id = UUID()
     let request: AssistanceRequest
+    var duration = BreakDuration.unspecified
+    var mentionedMinutes: Int? { duration.value }
+
+    var requiresReselection: Bool {
+        request.correction != nil && duration.needsReselection
+    }
 }
 
 /// Only the explicit wire fields go to the simulator's companion process.
@@ -37,12 +43,15 @@ struct DeepSeekAssistant: RestAssistant {
 
     static func makeRequest(_ input: AssistanceRequest) throws -> URLRequest {
         let draft = input.draft
-        guard draft.hasNote, let minutes = draft.minutes, RestDraft.durations.contains(minutes),
+        guard draft.hasNote, let minutes = draft.minutes, draft.supportsAssistance,
               input.correction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
         else { throw Failure.invalidInput }
+        if let correction = input.correction, PreviewAssistant.requestedDuration(in: correction).needsReselection {
+            throw Failure.invalidInput
+        }
 
         let payload = Payload(
-            note: draft.note, minutes: minutes, scene: draft.scene, need: draft.need,
+            note: draft.note, minutes: minutes, scene: draft.scene, need: draft.contextNeed,
             movement: draft.canLeave ? (draft.wantsWalk ? "walk" : "canLeave")
                 : (draft.movementChosen ? "stay" : "unspecified"),
             sound: draft.wantsGuide ? "guide" : (draft.soundChosen ? "silent" : "unspecified"),
@@ -64,18 +73,24 @@ struct DeepSeekAssistant: RestAssistant {
         return request
     }
 
-    func analyze(_ input: AssistanceRequest) async throws -> AssistanceReply {
-        let request = try Self.makeRequest(input)
+    // Allocate the ephemeral transport when the disclosure is opened. No
+    // URLRequest, user data, connection or task is created by this step.
+    static func prepareTransport() { _ = session }
+
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForResource = 3
-        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
+    func analyze(_ input: AssistanceRequest) async throws -> AssistanceReply {
+        let request = try Self.makeRequest(input)
         try Task.checkCancellation()
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         try Task.checkCancellation()
         return try Self.decode(data, response: response)
     }

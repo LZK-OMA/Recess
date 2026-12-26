@@ -5,27 +5,38 @@ struct ResultView: View {
     let session: RestSession
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    // An explicitly empty summary means there is no study task. A missing
+    // summary with a note still has the user's own words to show.
+    private var noTask: Bool { session.note.isEmpty || session.card?.isEmpty == true }
+
     var body: some View {
         RestPage {
-            Text("休息结束了").font(RecessStyle.title).accessibilityAddTraits(.isHeader)
-                .padding(.top, 26)
-            if session.note.isEmpty || session.card?.isEmpty == true {
-                Text("现在想接着学吗？").font(.title2.weight(.medium)).padding(.vertical, 16)
+            Label("休息结束了", systemImage: "checkmark.circle")
+                .font(.headline)
+                .foregroundStyle(RecessStyle.green)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, typeSize.isAccessibilitySize ? 0 : 20)
+            if noTask {
+                Text("现在想接着学吗？")
+                    .font(RecessStyle.title)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 12)
             }
             if !session.note.isEmpty {
                 NoteCard(model: model, text: session.note)
             }
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("这次休息感觉怎么样？").font(.headline)
+                Text("这次休息感觉怎么样？").font(.headline).accessibilityAddTraits(.isHeader)
                 Text("选填，跳过也可以").font(.subheadline).foregroundStyle(RecessStyle.muted)
-                let layout = typeSize.isAccessibilitySize
+                let layout = typeSize >= .xxLarge
                     ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
                 layout {
                     ForEach(Energy.allCases, id: \.self) { value in
                         Choice(title: value.title, selected: session.feedback == value) {
                             model.rate(value)
                         }
+                        .accessibilityIdentifier("result.feedback.\(value.rawValue)")
                     }
                 }
             }

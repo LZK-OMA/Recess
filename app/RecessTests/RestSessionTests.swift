@@ -85,6 +85,18 @@ final class RestSessionTests: XCTestCase {
         XCTAssertFalse(damaged.isValid)
     }
 
+    func testLegacySnapshotAndNonIntegralDurations() throws {
+        let json = #"{"session":{"plan":"view","minutes":3,"scene":"library","need":"tired","note":"旧留言","endAt":700000000,"extensionMinutes":0}}"#
+        let archive = try JSONDecoder().decode(RestArchive.self, from: Data(json.utf8))
+        let session = try XCTUnwrap(archive.session)
+        XCTAssertTrue(session.isValid)
+        XCTAssertEqual(session.note, "旧留言")
+        XCTAssertEqual(session.need, .tired)
+        XCTAssertEqual(session.remaining(at: Date(timeIntervalSinceReferenceDate: 699999990)), 10)
+        let fractional = json.replacingOccurrences(of: "\"minutes\":3", with: "\"minutes\":2.5")
+        XCTAssertThrowsError(try JSONDecoder().decode(RestArchive.self, from: Data(fractional.utf8)))
+    }
+
     func testGuidedBreakExtensionStaysSilentAcrossRestore() throws {
         let draft = RestDraft(minutes: 5, wantsGuide: true)
         var rest = try XCTUnwrap(RestSession(draft: draft, plan: .guide, now: start))

@@ -26,7 +26,7 @@ struct RestSession: Codable, Equatable {
         self.plan = plan
         self.minutes = minutes
         scene = draft.scene
-        need = draft.need
+        need = draft.contextNeed
         note = draft.hasNote ? draft.note : ""
         endAt = now.addingTimeInterval(TimeInterval(minutes * 60))
     }

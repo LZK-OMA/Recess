@@ -13,14 +13,80 @@ extension RestNeed {
     var title: String {
         switch self {
         case .tired: "脑子累"
-        case .stiff: "坐得有点僵"
+        case .stiff: "坐久了"
         case .mood: "想换换心情"
         case .quiet: "只想安静"
         }
     }
 }
 
+extension RestFeeling {
+    var title: String {
+        switch self {
+        case .eyes: "眼睛酸"
+        case .sleepy: "有点困"
+        case .upset: "心情烦"
+        case .stuck: "学不进去了"
+        case .tired: RestNeed.tired.title
+        case .stiff: RestNeed.stiff.title
+        case .mood: RestNeed.mood.title
+        case .quiet: RestNeed.quiet.title
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .tired: "brain.head.profile"
+        case .eyes: "eye"
+        case .stiff: "chair"
+        case .sleepy: "moon.zzz"
+        case .upset: "cloud.drizzle"
+        case .stuck: "book.closed"
+        case .mood: "wind"
+        case .quiet: "leaf"
+        }
+    }
+}
+
+extension RestViewModel {
+    var planReason: String {
+        if matchesHistory, let scene = conditions.scene {
+            return "你在\(scene.title)\(plan.title)后，曾选过「恢复了些」。"
+        }
+        if draft.hasNote && !isPreview { return "本地方案，保留原话" }
+        if plan == .quiet {
+            if conditions.quietRequested { return "这次就留在原位，安静坐一会儿。" }
+            if conditions.need == .tired { return "暂时放下手头的事，让脑子歇一会儿。" }
+            if !conditions.feelings.isEmpty { return "给自己留一点不用处理任务的时间。" }
+        }
+        if plan == .view && conditions.feelings.contains(.eyes) { return "先把视线从屏幕上移开，看看远处。" }
+        return plan.reason
+    }
+}
+
 extension RestPlan {
+    var startTitle: String {
+        switch self {
+        case .quiet: "开始休息"
+        case .view: "开始看远"
+        case .ease: "开始舒展"
+        case .walk: "开始走走"
+        case .guide: "开始休息，稍后播放"
+        case .timer: "只计时"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .quiet: "leaf"
+        case .view: "mountain.2"
+        case .ease: "figure.flexibility"
+        case .walk: "figure.walk"
+        case .guide: "headphones"
+        case .timer: "stopwatch"
+        }
+    }
+
     var title: String {
         switch self {
         case .quiet: "原位静休"

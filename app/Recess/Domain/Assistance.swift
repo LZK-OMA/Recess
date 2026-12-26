@@ -115,7 +115,7 @@ struct CheckedSuggestion {
 
     init(validating request: AssistanceRequest, reply raw: AssistanceReply, online: Bool) throws {
         var reply = raw
-        guard let duration = request.draft.minutes, RestDraft.durations.contains(duration)
+        guard let duration = request.draft.minutes, request.draft.supportsAssistance
         else { throw SuggestionRejection.durationMismatch }
 
         let evidence = PreviewAssistant().interpret(request)
@@ -130,7 +130,7 @@ struct CheckedSuggestion {
             }
         }
         if isCorrection {
-            if let minutes = reply.minutes, !RestDraft.durations.contains(minutes) {
+            if let minutes = reply.minutes, !RestDraft.assistantMinutes.contains(minutes) {
                 throw CorrectionIssue.unsupportedDuration
             }
             if reply.minutes == nil, reply.need == nil, reply.movement == nil, reply.wantsGuide == nil {
@@ -154,6 +154,7 @@ struct CheckedSuggestion {
             guard evidence.minutes == minutes else { throw SuggestionRejection.durationMismatch }
             if isCorrection {
                 selected.minutes = minutes
+                selected.usesDefaultDuration = false
             } else if duration != minutes {
                 differences.append("原话提到 \(minutes) 分钟，保留手选的 \(duration) 分钟。")
             }

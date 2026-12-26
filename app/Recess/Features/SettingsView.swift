@@ -24,14 +24,16 @@ struct SettingsView: View {
                         get: { model.personalized },
                         set: model.setPersonalization
                     ))
+                    .accessibilityIdentifier("settings.personalization")
                     if model.personalized {
                         Button("清空历史（\(model.historyCount) 条）", role: .destructive) {
                             confirmClear = true
                         }
                         .disabled(model.historyCount == 0)
+                        .accessibilityIdentifier("settings.clearHistory")
                     }
                 } footer: {
-                    Text("参考同场景、状态和计划时长下最近三条反馈。历史只记条件、方案、是否延长和反馈，不含留言。关闭即清空。")
+                    Text("仅参考同场景、同状态、同计划时长的最近三条反馈。多选或无法对应单个状态的感受不计入历史。关闭即清空。")
                 }
 
                 #if DEBUG
@@ -52,7 +54,7 @@ struct SettingsView: View {
                 Section("本机使用") {
                     Text("默认逐字保留留言，可在确认页或结束页手动整理。")
                     #if targetEnvironment(simulator)
-                    Text("仅在选择「用 DeepSeek 整理」并逐次确认后，才会通过 Mac 本地代理发送本次内容。历史反馈和手改卡片不发送。")
+                    Text("仅在选择「用 AI 整理」并逐次确认后，才会通过 Mac 本地代理发送本次内容。历史反馈和手改卡片不发送。")
                     #endif
                     Text("选择「接着学」或「今天先到这」会清除本机的本次留言。未做选择时，最后一段休息结束 24 小时后失效。")
                 }
@@ -60,7 +62,9 @@ struct SettingsView: View {
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }.accessibilityIdentifier("settings.done")
+                }
             }
             .confirmationDialog("清空已保存的反馈？", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("清空历史", role: .destructive, action: model.clearHistory)

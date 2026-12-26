@@ -27,6 +27,27 @@ final class AssistanceFlowTests: XCTestCase {
         XCTAssertFalse(model.preparing, file: file, line: line)
     }
 
+    @MainActor
+    func testExplicitPreviewUsesSpokenTimeOnlyForTheFreshDefault() async throws {
+        let model = RestViewModel(store: store)
+        model.previewMode = .local
+        model.editNote("想歇三分钟。回来检查请求。")
+        model.suggest(simulate: false)
+        XCTAssertFalse(model.preparing)
+        XCTAssertEqual(model.conditions.minutes, 5)
+        model.changeConditions()
+        model.suggest()
+        try await settle(model)
+        XCTAssertTrue(model.isPreview)
+        XCTAssertEqual(model.conditions.minutes, 3)
+        model.changeConditions()
+        model.chooseMinutes(5)
+        model.suggest()
+        try await settle(model)
+        XCTAssertEqual(model.conditions.minutes, 5)
+        XCTAssertTrue(model.differences.contains { $0.contains("保留手选") })
+    }
+
     func testOfflineGManualCardKeepsOriginalUntilDeleted() throws {
         var model = RestViewModel(store: store)
         model.draft = RestDraft(minutes: 1, note: sampleG)

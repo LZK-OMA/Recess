@@ -330,6 +330,139 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testShortNoteAndLocalOnlyMinutesNeverStartTransport() async throws {
+        let spy = RecordingCloud()
+        let model = RestViewModel(store: store, assistant: spy, cloud: spy)
+        for minutes in [5, 2, 10, 30] {
+            if minutes != 5 { model.chooseMinutes(minutes) }
+            let note = "第 42 页图 3"
+            model.editNote(note)
+            if minutes != 5 { model.requestDeepSeek() }
+            XCTAssertNil(model.consent)
+            model.start()
+            XCTAssertEqual(model.session?.minutes, minutes)
+            model.finishEarly()
+            XCTAssertEqual(model.session?.note, note)
+            model.editNote("")
+            XCTAssertEqual(RestViewModel(store: store).session?.note, "")
+            model.leave()
+        }
+        let calls = await spy.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    @MainActor
+    func testDefaultCanBePrefilledButExplicitFiveAndCancellationAreRespected() async throws {
+        let spy = RecordingCloud()
+        let model = RestViewModel(store: store, cloud: spy)
+        let note = "想歇三分钟。回来先检查请求。"
+        model.editNote(note)
+        model.requestDeepSeek()
+        XCTAssertEqual(model.consent?.request.draft.minutes, 3)
+        model.dismissConsent()
+        XCTAssertEqual(model.draft.minutes, 5)
+        XCTAssertEqual(model.draft.note, note)
+        try await submitDraft(model)
+        XCTAssertEqual(model.conditions.minutes, 3)
+        model.start()
+        model.finishEarly()
+        model.leave()
+        model.chooseMinutes(5)
+        model.editNote(note)
+        try await submitDraft(model)
+        XCTAssertEqual(model.conditions.minutes, 5)
+        XCTAssertTrue(model.differences.contains { $0.contains("保留手选") })
+        let calls = await spy.calls
+        XCTAssertEqual(calls.map(\.draft.minutes), [3, 5])
+        for text in ["第 42 页图 3", "有 10 条", "回来听 3 分钟课程", "稍后想听 3 分钟课程引导",
+                     "不是三分钟", "只剩 1.5 分钟", "想歇 -1 分钟"] {
+            XCTAssertNil(PreviewAssistant.requestedDuration(in: text).value, text)
+        }
+        XCTAssertEqual(PreviewAssistant.requestedDuration(in: "想歇三十分钟"), .minutes(30))
+    }
+
+    @MainActor
+    func testOutOfRangeOrFractionalTimeCannotReuseTheDefault() async throws {
+        let spy = RecordingCloud()
+        for limit in ["0", "31", "-1", "1.5", "负三", "三点五"] {
+            let model = RestViewModel(store: store, cloud: spy)
+            let note = "只剩 \(limit) 分钟。"
+            model.editNote(note)
+            model.requestDeepSeek()
+            XCTAssertNil(model.consent, note)
+            XCTAssertNil(model.draft.minutes, note)
+            XCTAssertNil(model.pendingLocalMinutes, note)
+            model.startPendingLocal()
+            model.start()
+            model.start(timerOnly: true)
+            XCTAssertNil(model.session, note)
+            XCTAssertThrowsError(try DeepSeekAssistant.makeRequest(AssistanceRequest(draft: sample, correction: note)))
+        }
+        let calls = await spy.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    @MainActor
+    func testTwoMinuteCorrectionCanStartLocallyWithoutSendingIt() async throws {
+        let spy = RecordingCloud()
+        let model = RestViewModel(store: store, cloud: spy)
+        model.draft = sample
+        try await submitDraft(model)
+        model.editCard(readingCard)
+        model.correct("只剩两分钟，不能离座。")
+        let consent = try XCTUnwrap(model.consent)
+        XCTAssertTrue(consent.requiresReselection)
+        XCTAssertThrowsError(try DeepSeekAssistant.makeRequest(consent.request))
+        model.stayLocal(consent.id)
+        XCTAssertEqual(model.pendingLocalMinutes, 2)
+        XCTAssertFalse(model.draft.canLeave)
+        XCTAssertTrue(model.draft.movementChosen)
+        model.startPendingLocal()
+        XCTAssertEqual(model.session?.minutes, 2)
+        XCTAssertEqual(model.session?.plan, .quiet)
+        model.finishEarly()
+        XCTAssertEqual(model.session?.note, sample.note)
+        XCTAssertEqual(model.returnCard, readingCard)
+        let calls = await spy.calls
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    @MainActor
+    func testUnmappedFeelingsStayLocalOnInitialAndCorrectedRequests() async throws {
+        for selection: [RestFeeling] in [[.eyes], [.eyes, .stiff], [.quiet, .sleepy]] {
+            let spy = RecordingCloud()
+            let model = RestViewModel(store: store, cloud: spy)
+            model.setPersonalization(true)
+            model.draft = sample
+            selection.forEach(model.toggleFeeling)
+            try await submitDraft(model)
+            if selection.contains(.quiet) {
+                XCTAssertEqual(model.plan, .quiet)
+                XCTAssertFalse(model.conditions.offers.contains(.walk))
+            }
+            model.editCard(readingCard)
+            model.correct("只剩三分钟。")
+            model.sendOnce(try XCTUnwrap(model.consent?.id))
+            try await settle(model)
+            let calls = await spy.calls
+            XCTAssertEqual(calls.count, 2)
+            for call in calls {
+                let data = try XCTUnwrap(DeepSeekAssistant.makeRequest(call).httpBody)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                XCTAssertNil(body["need"])
+                XCTAssertEqual(body["note"] as? String, sample.note)
+                XCTAssertTrue(Set(body.keys).isSubset(of: ["note", "minutes", "scene", "movement", "sound", "correction"]))
+            }
+            model.start()
+            XCTAssertNil(model.session?.need)
+            model.finishEarly()
+            model.rate(.better)
+            model.leave()
+            XCTAssertEqual(model.historyCount, 0)
+        }
+    }
+
+    @MainActor
     func testLocalDefaultDismissalRefusalAndTimerMakeNoCalls() async throws {
         let spy = RecordingCloud()
         let model = RestViewModel(store: store, cloud: spy)

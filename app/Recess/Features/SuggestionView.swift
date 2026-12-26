@@ -5,19 +5,18 @@ struct SuggestionView: View {
     @State private var correction = ""
     @State private var noteCovered = false
     @FocusState private var editingCorrection: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     #if DEBUG
     @Environment(\.scenePhase) private var phase
     @State private var titleInView = false
     #endif
 
     private var reason: String {
-        if model.matchesHistory, let scene = model.conditions.scene {
-            return "上次在\(scene.title)\(model.plan.title)后，你选了「恢复了些」。"
-        }
-        if model.isPreview && model.plan == .quiet && !model.conditions.canLeave {
+        if !model.isPreview && model.draft.hasNote { return RestPlan.quiet.reason }
+        if !model.matchesHistory && model.isPreview && model.plan == .quiet && !model.conditions.canLeave {
             return "这次留在座位上就能完成，也不会发出声音。"
         }
-        return model.plan.reason
+        return model.planReason
     }
 
     var body: some View {
@@ -57,6 +56,7 @@ struct SuggestionView: View {
                     .accessibilityIdentifier("confirm.waiting")
                 Button("跳过整理，保留原话", action: model.keepOriginal)
                     .frame(minHeight: 44)
+                    .accessibilityIdentifier("confirm.skip")
             } else {
                 recommendation
             }
@@ -141,12 +141,17 @@ struct SuggestionView: View {
                 .submitLabel(.done)
                 .onSubmit(submitCorrection)
                 .accessibilityIdentifier("confirm.correction")
-            HStack {
+            let layout = typeSize >= .xxLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 Button(model.usingDeepSeek ? "核对后发送" : "更新建议", action: submitCorrection)
                     .disabled(correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .frame(minHeight: 44)
                     .accessibilityIdentifier("confirm.update")
-                Spacer()
+                if typeSize < .xxLarge { Spacer() }
                 Button("改用本地静休", action: model.keepOriginal)
+                    .frame(minHeight: 44)
             }
             .frame(minHeight: 44)
         }

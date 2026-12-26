@@ -17,6 +17,7 @@ final class BreakReminders {
     }
     private(set) var requesting = false
     var notice: String?
+    private var scheduledEnd: Date?
 
     @ObservationIgnored private var authorizationID: UUID?
     @ObservationIgnored private var endAt: Date?
@@ -60,9 +61,28 @@ final class BreakReminders {
         update(endAt: endAt)
     }
 
+    func restingNotice(for deadline: Date) -> String? {
+        if let notice { return notice }
+        guard enabled else { return "到点提醒已关闭" }
+        // A saved preference is not proof that the notification was scheduled.
+        return scheduledEnd == deadline ? "已设置到点提醒" : nil
+    }
+
+    /// System Settings can change while a break is in progress. Never request access here.
+    func refreshAuthorization() async {
+        guard enabled, !requesting, let center else { return }
+        let settings = await center.notificationSettings()
+        guard !Task.isCancelled, enabled, !requesting, settings.authorizationStatus != .authorized else { return }
+        enabled = false
+        notice = deniedMessage
+        update(endAt: endAt)
+    }
+
     func update(endAt: Date?) {
         guard let center else { return }
         self.endAt = endAt
+        scheduledEnd = nil
+        if enabled { notice = nil }
         let previous = scheduling
         previous?.cancel()
         if !enabled || (endAt?.timeIntervalSinceNow ?? 0) <= 0 {
@@ -98,6 +118,7 @@ final class BreakReminders {
                 if Task.isCancelled {
                     removePending()
                 } else {
+                    scheduledEnd = endAt
                     notice = nil
                 }
             } catch {
@@ -108,6 +129,7 @@ final class BreakReminders {
     }
 
     private func removePending() {
+        scheduledEnd = nil
         center?.removePendingNotificationRequests(withIdentifiers: [identifier])
     }
 }

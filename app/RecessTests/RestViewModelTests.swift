@@ -24,6 +24,171 @@ final class RestViewModelTests: XCTestCase {
         return model
     }
 
+    func testFreshHomeStartsDisplayedPlanOrTimerOnceWithoutAssistance() throws {
+        for timerOnly in [false, true] {
+            let model = RestViewModel(store: store, now: { self.now },
+                                      assistant: UnexpectedAssistant(), cloud: UnexpectedAssistant())
+            XCTAssertEqual(model.draft.minutes, 5)
+            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertFalse(model.draft.canLeave)
+            XCTAssertFalse(model.draft.wantsGuide)
+            model.start(timerOnly: timerOnly)
+            let initial = try XCTUnwrap(model.session)
+            XCTAssertEqual(model.page, .resting)
+            XCTAssertEqual(initial.plan, timerOnly ? .timer : .quiet)
+            XCTAssertEqual(initial.remaining(at: now), 300)
+            XCTAssertNil(model.consent)
+            XCTAssertFalse(model.preparing)
+            now.addTimeInterval(5)
+            model.start(timerOnly: !timerOnly)
+            XCTAssertEqual(try store.read().session, initial)
+            model.finishEarly()
+            model.leave()
+            XCTAssertEqual(model.draft.minutes, 5)
+        }
+    }
+
+    func testHomeStartsTheVisiblePlanAndKeepsShortcutOnReturn() {
+        for minutes in [1, 3] {
+            let model = launch()
+            model.draft = RestDraft(minutes: minutes, need: .stiff)
+            model.suggest()
+            model.changeConditions()
+            XCTAssertEqual(model.draft.minutes, minutes)
+            XCTAssertEqual(model.plan, .ease)
+            model.start()
+            XCTAssertEqual(model.session?.plan, .ease)
+            XCTAssertEqual(model.session?.remaining(at: now), minutes * 60)
+            model.finishEarly()
+            model.leave()
+            model.draft.minutes = minutes
+            model.start(timerOnly: true)
+            XCTAssertEqual(model.session?.plan, .timer)
+            XCTAssertEqual(model.session?.remaining(at: now), minutes * 60)
+            model.finishEarly()
+            model.leave()
+        }
+    }
+
+    func testInstantRecommendationsAreOrderIndependentAndNeverGrantPermissions() {
+        for order: [RestFeeling] in [[.eyes, .stiff], [.stiff, .eyes]] {
+            let model = launch()
+            model.toggleFeeling(.eyes)
+            XCTAssertEqual(model.plan, .view)
+            model.toggleFeeling(.eyes)
+            XCTAssertEqual(model.plan, .quiet)
+            model.chooseMinutes(3)
+            order.forEach(model.toggleFeeling)
+            XCTAssertEqual(model.plan, .view)
+            XCTAssertNil(model.conditions.contextNeed)
+            XCTAssertFalse(model.draft.wantsGuide || model.draft.canLeave)
+            model.suggest()
+            XCTAssertEqual(model.plan, .view)
+            model.excludeDistantView()
+            XCTAssertEqual(model.plan, .ease)
+            model.changeConditions()
+            XCTAssertEqual(model.plan, .ease)
+            model.chooseMinutes(5)
+            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertFalse(model.canSwap)
+            model.clearFeelings()
+            XCTAssertTrue(model.draft.feelings.isEmpty)
+            model.start()
+            XCTAssertEqual(model.session?.plan, .quiet)
+            model.finishEarly()
+            model.leave()
+        }
+    }
+
+    func testQuietWinsConflictsAndOfflineTextCannotEnableMovementOrAudio() {
+        let model = launch()
+        model.draft = RestDraft(minutes: 3, canLeave: true, wantsWalk: true, wantsGuide: true)
+        model.toggleFeeling(.stiff)
+        XCTAssertEqual(model.plan, .guide)
+        model.toggleFeeling(.quiet)
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertEqual(model.conditions.offers, [.quiet, .view])
+        model.toggleFeeling(.quiet)
+        model.editNote("第 42 页图 3")
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertFalse(model.canSwap)
+        model.start()
+        XCTAssertEqual(model.session?.plan, .quiet)
+    }
+
+    func testHistoryReranksAfterExclusionAndIgnoresMultiSelection() {
+        let model = launch()
+        model.setPersonalization(true)
+        func prepare() {
+            model.chooseMinutes(3)
+            model.draft.scene = .library
+            model.toggleFeeling(.stiff)
+        }
+        for target in [RestPlan.quiet, .view] {
+            prepare()
+            for _ in 0..<2 where model.plan != target { model.swap() }
+            XCTAssertEqual(model.plan, target)
+            model.start()
+            model.finishEarly()
+            model.rate(.better)
+            model.leave()
+        }
+        prepare()
+        XCTAssertEqual(model.plan, .view)
+        XCTAssertTrue(model.matchesHistory)
+        model.toggleFeeling(.eyes)
+        XCTAssertFalse(model.matchesHistory)
+        model.start()
+        model.finishEarly()
+        model.rate(.better)
+        model.leave()
+        XCTAssertEqual(model.historyCount, 2)
+        prepare()
+        model.excludeDistantView()
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertTrue(model.matchesHistory)
+        model.clearHistory()
+        XCTAssertEqual(model.plan, .ease)
+        XCTAssertFalse(model.matchesHistory)
+        model.start()
+        XCTAssertEqual(model.session?.plan, .ease)
+    }
+
+    func testCustomMinuteBreaksRetainNoteCardAndExtensionAcrossLaunches() {
+        let card = ReturnCard(progress: "第 42 页", nextAction: "看图 3")
+        for minutes in [2, 10, 30] {
+            for timer in [false, true] {
+                let model = RestViewModel(store: store, now: { self.now },
+                                          assistant: UnexpectedAssistant(), cloud: UnexpectedAssistant())
+                model.chooseMinutes(minutes)
+                model.editNote("  第 42 页图 3  ")
+                model.requestDeepSeek()
+                XCTAssertNil(model.consent)
+                model.previewMode = .local
+                model.suggest()
+                XCTAssertFalse(model.preparing)
+                model.editCard(card)
+                model.changeConditions()
+                XCTAssertEqual(model.draft.minutes, minutes)
+                model.start(timerOnly: timer)
+                now.addTimeInterval(7)
+                let restored = launch()
+                XCTAssertEqual(restored.session?.plan, timer ? .timer : .quiet)
+                XCTAssertEqual(restored.session?.remaining(at: now), minutes * 60 - 7)
+                restored.finishEarly()
+                restored.extend()
+                let extended = launch()
+                XCTAssertEqual(extended.session?.minutes, minutes)
+                XCTAssertEqual(extended.session?.remaining(at: now), 60)
+                XCTAssertEqual(extended.session?.currentPlan, .quiet)
+                XCTAssertEqual(extended.returnCard, card)
+                XCTAssertEqual(extended.session?.note, "  第 42 页图 3  ")
+                extended.finishEarly()
+                extended.leave()
+            }
+        }
+    }
+
     func testSampleGStartsOnceAndRestoresOnBothSidesOfDeadline() throws {
         var model = launch()
         model.draft = sampleG
@@ -86,7 +251,8 @@ final class RestViewModelTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.file.path))
         model = launch()
         XCTAssertEqual(model.page, .home)
-        XCTAssertEqual(model.draft, RestDraft())
+        XCTAssertEqual(model.draft.minutes, 5)
+        XCTAssertFalse(model.draft.hasNote)
         XCTAssertNil(try store.read().session)
     }
 
@@ -197,5 +363,12 @@ final class RestViewModelTests: XCTestCase {
         model.suggest()
         XCTAssertEqual(model.plan, .view)
         XCTAssertTrue(model.matchesHistory)
+    }
+}
+
+private struct UnexpectedAssistant: RestAssistant {
+    func analyze(_ request: AssistanceRequest) async throws -> AssistanceReply {
+        XCTFail("本机路径不应调用整理服务")
+        throw URLError(.notConnectedToInternet)
     }
 }

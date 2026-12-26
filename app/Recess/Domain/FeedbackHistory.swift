@@ -30,11 +30,10 @@ struct FeedbackHistory: Codable, Equatable {
         groups[context] = Array(entries.prefix(Self.limit))
     }
 
-    func preferred(for draft: RestDraft) -> RestPlan? {
-        // 用户主动选择引导时，不让过去的反馈覆盖这一次的选择。
-        let offers = draft.offers
-        guard !draft.hasNote, offers.first != .guide,
-              let scene = draft.scene, let need = draft.need,
+    func preferred(for draft: RestDraft, excludingView: Bool = false) -> RestPlan? {
+        let offers = draft.offers.filter { !excludingView || $0 != .view }
+        guard !draft.hasNote, !draft.quietRequested, offers.first != .guide,
+              let scene = draft.scene, let need = draft.contextNeed,
               let minutes = draft.minutes else { return nil }
 
         let context = Context(scene: scene, need: need, minutes: minutes)
