@@ -8,6 +8,75 @@ final class SuggestionReviewTests: XCTestCase {
                                   movementChosen: true, soundChosen: true)
     private let card = ReturnCard(nextAction: "核对第 12 题")
 
+    func testActiveGuideRequestSurvivesMissingFalseOrPoorlyRankedSuggestion() throws {
+        let note = "我戴着耳机，想听一段放松引导。刚写好报告标题。"
+        let original = ReturnCard(progress: "刚写好报告标题")
+        let request = AssistanceRequest(draft: RestDraft(minutes: 5, scene: .dorm, note: note))
+        let cases: [(Bool?, [RestPlan])] = [(nil, [.quiet]), (false, [.quiet]), (true, [.quiet, .guide])]
+        for (flag, plans) in cases {
+            let reply = AssistanceReply(plans: plans, card: original, wantsGuide: flag)
+            let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
+            XCTAssertEqual(result.card, original)
+            XCTAssertTrue(result.conditions.wantsGuide)
+            XCTAssertEqual(result.first, .guide)
+        }
+        assertRejected(.noFeasiblePlan, request, AssistanceReply(plans: [.walk], card: original))
+    }
+
+    func testNoGuideOverrideForRestrictionsEquipmentOrAmbiguousSpeech() throws {
+        for note in ["我戴着耳机，但现在不想听引导。", "我戴着耳机。", "想听引导，室友正在睡觉。",
+                     "想听引导，但别出声。", "室友想听引导。", "之前想听引导。", "我想听引导吗？",
+                     "如果可以，想听引导。", "我想听引导，不过还是算了。", "我想听引导，但现在不方便。",
+                     "我想听引导，但耳机没电了。", "我想听引导，没戴耳机。"] {
+            let request = AssistanceRequest(draft: RestDraft(minutes: 5, note: note))
+            for flag: Bool? in [nil, false, true] {
+                let reply = AssistanceReply(plans: [.guide, .quiet], card: ReturnCard(), wantsGuide: flag)
+                let result = CheckedSuggestion(request: request, reply: reply, online: true)
+                XCTAssertNotEqual(result?.conditions.wantsGuide, true, note)
+                XCTAssertNotEqual(result?.first, .guide, note)
+            }
+        }
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: "我想听引导。", soundChosen: true))
+        let reply = AssistanceReply(plans: [.guide, .quiet], card: ReturnCard(), wantsGuide: true)
+        let muted = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertFalse(muted.conditions.wantsGuide)
+        XCTAssertEqual(muted.first, .quiet)
+        let short = AssistanceRequest(draft: RestDraft(minutes: 1, note: "我想听引导。"))
+        XCTAssertEqual(try CheckedSuggestion(validating: short, reply: reply, online: true).first, .quiet)
+    }
+
+    func testLaterSilentChoiceOverridesEvenAnExplicitRequestForGuidance() throws {
+        let card = ReturnCard(progress: "刚写好标题")
+        for veto in ["还是静休吧", "只想静一静", "别出声", "室友在睡觉"] {
+            let note = "我想听引导，\(veto)。刚写好标题。"
+            let request = AssistanceRequest(draft: RestDraft(minutes: 5, note: note))
+            for flag: Bool? in [nil, false, true] {
+                let reply = AssistanceReply(plans: [.guide, .quiet], card: card, wantsGuide: flag)
+                let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
+                XCTAssertFalse(result.conditions.wantsGuide)
+                XCTAssertEqual(result.first, .quiet)
+            }
+        }
+        let prior = RestDraft(minutes: 5, note: "我想听引导。刚写好标题。", wantsGuide: true)
+        let correction = AssistanceRequest(draft: prior, correction: "改成静休。")
+        let quiet = AssistanceReply(plans: [.quiet], card: card, need: .quiet, wantsGuide: false)
+        let revised = try CheckedSuggestion(validating: correction, reply: quiet, online: true)
+        XCTAssertFalse(revised.conditions.wantsGuide)
+        XCTAssertTrue(revised.conditions.soundChosen)
+    }
+
+    func testReorderedGuideDoesNotReuseQuietReasonOrBypassCorrectionChecks() throws {
+        let note = "我戴着耳机，想听一段放松引导。刚写好标题。"
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: note))
+        let reply = AssistanceReply(plans: [.quiet, .guide], card: ReturnCard(progress: "刚写好标题"),
+                                    wantsGuide: false, reasonQuote: "我戴着耳机")
+        let checked = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(checked.first, .guide)
+        XCTAssertNil(checked.reasonQuote)
+        let correction = AssistanceRequest(draft: request.draft, correction: "现在想听放松引导")
+        assertRejected(.soundMismatch, correction, reply)
+    }
+
     func testCorrectionAllowsOnlyUnchangedContextAlongsideVerifiedChanges() throws {
         let request = AssistanceRequest(draft: draft, correction: "只剩一分钟，也不能出去了。")
         var reply = AssistanceReply(plans: [.ease], card: card, need: .stiff,
@@ -53,7 +122,7 @@ final class SuggestionReviewTests: XCTestCase {
         let original = ReturnCard(progress: "还没看接口", nextAction: "先检查请求")
         assertRejected(.missingCard, request, AssistanceReply(plans: [.quiet]))
         assertRejected(.emptyCard, request, AssistanceReply(plans: [.quiet], card: ReturnCard()))
-        assertRejected(.progressMismatch, request, AssistanceReply(
+        assertRejected(.progressMismatch(.partialClause), request, AssistanceReply(
             plans: [.quiet], card: ReturnCard(progress: "看接口", nextAction: "先检查请求")))
         assertRejected(.actionMismatch, request, AssistanceReply(
             plans: [.quiet], card: ReturnCard(progress: "还没看接口", nextAction: "先检查")))
@@ -94,7 +163,7 @@ final class SuggestionReviewTests: XCTestCase {
     func testOnlyPunctuationPresentInTheSourceMayBeTrimmed() {
         let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: "刚写好标题"))
         let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(progress: "刚写好标题。"))
-        assertRejected(.progressMismatch, request, reply)
+        assertRejected(.progressMismatch(.outsideSource), request, reply)
     }
 
     private func assertRejected(_ reason: SuggestionRejection, _ request: AssistanceRequest,

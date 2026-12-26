@@ -23,6 +23,7 @@ final class RestViewModel {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     #if DEBUG
     @ObservationIgnored private(set) var lastReviewCode: String?
+    @ObservationIgnored private(set) var lastProgressIssue: SuggestionRejection.ProgressIssue?
     #endif
 
     private enum ReviewEvent: String {
@@ -36,7 +37,11 @@ final class RestViewModel {
     private func record(_ event: ReviewEvent, reason: SuggestionRejection? = nil) {
         #if DEBUG
         guard sendingOnline else { return }
-        let code = event.rawValue + (reason.map { "." + $0.rawValue } ?? "")
+        let code = event.rawValue + (reason.map { "." + $0.code } ?? "")
+        if case let .progressMismatch(issue)? = reason {
+            lastProgressIssue = issue
+            print("[Recess.review] progress.\(issue.rawValue)")
+        }
         lastReviewCode = code
         print("[Recess.ai] \(code)")
         #endif
@@ -140,19 +145,13 @@ final class RestViewModel {
         analyze(snapshot.request, online: true)
     }
 
-    /// Apply a confirmed time change and tighter restrictions before waiting.
-    /// Cancelling the disclosure sheet never reaches this point.
-    private func applyLocalLimits(_ request: AssistanceRequest) -> Bool {
-        guard let correction = request.correction else { return true }
-        let limits = PreviewAssistant().interpret(AssistanceRequest(draft: RestDraft(note: correction)))
+    /// Keep all confirmed restrictions together, even when the requested
+    /// duration will need to be replaced. Never grant new permissions here.
+    private func tightenedDraft(for request: AssistanceRequest) -> RestDraft {
         var updated = request.draft
-        if let minutes = limits.minutes {
-            guard RestDraft.durations.contains(minutes) else {
-                reselectDuration()
-                return false
-            }
-            updated.minutes = minutes
-        }
+        guard let correction = request.correction else { return updated }
+        let limits = PreviewAssistant().interpret(AssistanceRequest(draft: RestDraft(note: correction)))
+        updated.minutes = limits.minutes ?? updated.minutes
         if limits.movement == .stay {
             updated.canLeave = false
             updated.wantsWalk = false
@@ -162,13 +161,27 @@ final class RestViewModel {
             updated.wantsGuide = false
             updated.soundChosen = true
         }
+        return updated
+    }
+
+    /// Cancelling the disclosure sheet never reaches this point.
+    private func applyLocalLimits(_ request: AssistanceRequest) -> Bool {
+        guard request.correction != nil else { return true }
+        let updated = tightenedDraft(for: request)
+        guard let minutes = updated.minutes, RestDraft.durations.contains(minutes) else {
+            reselectDuration(keeping: updated)
+            return false
+        }
         draft = updated
         return true
     }
 
-    private func reselectDuration() {
+    private func reselectDuration(keeping confirmed: RestDraft) {
+        // Discard the old preview before installing the stricter settings.
         changeConditions()
-        draft.minutes = nil
+        var updated = confirmed
+        updated.minutes = nil
+        draft = updated
         previewNotice = "更正的时长不在可选范围内，请重新选择 1、3 或 5 分钟。"
     }
 
@@ -203,6 +216,7 @@ final class RestViewModel {
         sendingOnline = online
         #if DEBUG
         lastReviewCode = nil
+        lastProgressIssue = nil
         #endif
         let deadline = ContinuousClock.now.advanced(by: timeout)
         pendingID = id
@@ -245,7 +259,7 @@ final class RestViewModel {
             } catch CorrectionIssue.unsupportedDuration {
                 guard let self, pendingID == id else { return }
                 record(.unsupportedDuration)
-                reselectDuration()
+                reselectDuration(keeping: tightenedDraft(for: request))
             } catch CorrectionIssue.noChanges {
                 guard let self, pendingID == id else { return }
                 if online {

@@ -39,6 +39,78 @@ final class ValidationRegressionTests: XCTestCase {
         XCTAssertEqual(result.conditions.minutes, 3)
     }
 
+    func testCurrentCountAndFutureCheckRemainSeparateAcrossWordingAndPunctuation() throws {
+        let examples = [
+            ("接口有 10 条", "回来看看筛完剩几条"),
+            ("查询返回十条记录", "回来后核对过滤后还有多少条"),
+            ("清单共 18 行", "休息完检查去重后的行数"),
+            ("表里有 7 行", "稍后核对剩 3 行的数据")
+        ]
+        for (fact, action) in examples {
+            let note = "想出去走走，可电脑没人看。\(fact)；\n\(action)！"
+            let card = ReturnCard(progress: fact, nextAction: action)
+            let reply = AssistanceReply(plans: [.walk, .quiet], card: card, movement: .walk)
+            let result = try XCTUnwrap(checked(note, reply), action)
+            XCTAssertEqual(result.card, card)
+            XCTAssertFalse(result.conditions.canLeave)
+            XCTAssertEqual(result.first, .quiet)
+        }
+    }
+
+    func testCountCannotBeOmittedShortenedJoinedOrTakenFromAnotherClause() {
+        let fact = "接口有 10 条"
+        let action = "回来看看筛完剩几条"
+        let invalid: [String?] = [nil, "10 条", "有 10 条", "接口有10条", "接口有 1 条", "接口有 10",
+                                  "可电脑没人看", "看看筛完剩几条", fact + "，" + action]
+        for value in invalid {
+            let card = ReturnCard(progress: value, nextAction: action)
+            XCTAssertNil(checked(sampleE, AssistanceReply(plans: [.quiet], card: card)))
+        }
+        for card in [ReturnCard(progress: action, nextAction: fact), ReturnCard(progress: fact),
+                     ReturnCard(progress: fact, nextAction: "筛完剩几条")] {
+            XCTAssertNil(checked(sampleE, AssistanceReply(plans: [.quiet], card: card)))
+        }
+    }
+
+    func testSwappedActionWithoutLeadAndConflictingCountsHaveDistinctCauses() {
+        let examples: [(String, ReturnCard, SuggestionRejection.ProgressIssue)] = [
+            (sampleE, ReturnCard(progress: "看看筛完剩几条", nextAction: "接口有 10 条"), .wrongRole),
+            ("清单有 7 行，表格有 9 行。", ReturnCard(progress: "清单有 7 行"), .conflictingFacts)
+        ]
+        for (note, card, issue) in examples {
+            let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: note))
+            let reply = AssistanceReply(plans: [.quiet], card: card)
+            XCTAssertThrowsError(try CheckedSuggestion(validating: request, reply: reply, online: true)) {
+                XCTAssertEqual($0 as? SuggestionRejection, .progressMismatch(issue))
+            }
+        }
+    }
+
+    func testFutureCountCannotBecomeProgressOrGrantSound() {
+        let note = "表里有 7 行，稍后核对剩 3 行的数据。"
+        for card in [ReturnCard(progress: "稍后核对剩 3 行的数据"),
+                     ReturnCard(progress: "表里有 7 行", nextAction: "核对剩 3 行的数据"),
+                     ReturnCard(progress: "表里有 7 行")] {
+            XCTAssertNil(checked(note, AssistanceReply(plans: [.quiet], card: card)))
+        }
+        let audio = "稍后想听 5 分钟课程引导"
+        let reply = AssistanceReply(plans: [.guide], card: ReturnCard(nextAction: audio), wantsGuide: true)
+        XCTAssertNil(checked(audio, reply, minutes: 5))
+    }
+
+    func testPlanningPrefixesCannotTurnACountIntoAnObservedFact() throws {
+        for action in ["稍后复核剩 3 行的数据", "待会儿比对有 8 条记录的表格", "我打算找出共 6 页的附录"] {
+            let future = ReturnCard(nextAction: action)
+            let asAction = AssistanceReply(plans: [.quiet], card: future)
+            XCTAssertEqual(try XCTUnwrap(checked(action, asAction)).card, future)
+            let asFact = AssistanceReply(plans: [.quiet], card: ReturnCard(progress: action))
+            XCTAssertNil(checked(action, asFact))
+        }
+        let done = ReturnCard(progress: "准备工作完成了")
+        let reply = AssistanceReply(plans: [.quiet], card: done)
+        XCTAssertEqual(try XCTUnwrap(checked("准备工作完成了。", reply)).card, done)
+    }
+
     func testSampleFProgressOnlyCanEndWithPeriod() throws {
         let reply = AssistanceReply(plans: [.guide], card: ReturnCard(progress: "刚写好报告标题。"),
                                     wantsGuide: true)

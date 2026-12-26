@@ -7,6 +7,7 @@ final class DeepSeekFlowTests: XCTestCase {
     private var store: RestStore { RestStore(file: directory.appendingPathComponent("test.json")) }
     private let sample = RestDraft(minutes: 5, scene: .classroom,
                                    note: "坐久了有点僵，能出去走两步。回来接着看教材第 42 页图 3 下面那段。")
+    private let readingCard = ReturnCard(nextAction: "从第 42 页图 3 下方继续读")
 
     override func tearDownWithError() throws {
         if FileManager.default.fileExists(atPath: directory.path) {
@@ -22,6 +23,14 @@ final class DeepSeekFlowTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertFalse(model.preparing)
+    }
+
+    @MainActor
+    private func submitDraft(_ model: RestViewModel) async throws {
+        model.requestDeepSeek()
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await settle(model)
+        XCTAssertTrue(model.usingDeepSeek)
     }
 
     @MainActor
@@ -66,6 +75,7 @@ final class DeepSeekFlowTests: XCTestCase {
             try await settle(model)
             #if DEBUG
             XCTAssertEqual(model.lastReviewCode, expected)
+            XCTAssertEqual(model.lastProgressIssue, expected == "rejected.progressMismatch" ? .partialClause : nil)
             #endif
             XCTAssertFalse(model.usingDeepSeek)
             XCTAssertNotNil(model.previewNotice)
@@ -73,6 +83,64 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertEqual(model.draft.note, note)
             XCTAssertEqual(model.plan, .quiet)
             XCTAssertFalse(FileManager.default.fileExists(atPath: store.file.path))
+        }
+    }
+
+    @MainActor
+    func testProgressDetailsDistinguishFailuresAndDoNotSurviveNextRequest() async throws {
+        let note = "脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。"
+        let action = "看看筛完剩几条"
+        let examples: [(String?, SuggestionRejection.ProgressIssue)] = [
+            (nil, .missing), ("10 条", .partialClause), ("接口有10条", .outsideSource),
+            ("可电脑没人看", .wrongRole), ("接口有 10 条，回来看看筛完剩几条", .multipleClauses)
+        ]
+        for (value, issue) in examples {
+            let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(progress: value, nextAction: action))
+            let model = RestViewModel(store: store, cloud: FixedResult(reply: reply))
+            model.draft = RestDraft(minutes: 3, scene: .library, note: note)
+            model.requestDeepSeek()
+            model.sendOnce(try XCTUnwrap(model.consent?.id))
+            try await settle(model)
+            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertNil(model.returnCard)
+            XCTAssertEqual(model.draft.note, note)
+            XCTAssertFalse(model.usingDeepSeek)
+            #if DEBUG
+            XCTAssertEqual(model.lastReviewCode, "rejected.progressMismatch")
+            XCTAssertEqual(model.lastProgressIssue, issue)
+            #endif
+            model.changeConditions()
+            model.previewMode = .local
+            model.suggest()
+            try await settle(model)
+            #if DEBUG
+            XCTAssertNil(model.lastReviewCode)
+            XCTAssertNil(model.lastProgressIssue)
+            #endif
+        }
+    }
+
+    @MainActor
+    func testFinalGuideSelectionRespectsExplicitRequestMuteAndUserSwap() async throws {
+        let note = "我戴着耳机，想听一段放松引导。刚写好报告标题。"
+        let card = ReturnCard(progress: "刚写好报告标题")
+        for flag: Bool? in [nil, false, true] {
+            let reply = AssistanceReply(plans: [.quiet, .guide], card: card, wantsGuide: flag)
+            let model = RestViewModel(store: store, cloud: FixedResult(reply: reply))
+            model.draft = RestDraft(minutes: 5, scene: .dorm, note: note)
+            try await submitDraft(model)
+            XCTAssertEqual(model.returnCard, card)
+            XCTAssertEqual(model.plan, .guide)
+            XCTAssertEqual(model.page, .confirm)
+            XCTAssertNil(model.session)
+            model.swap()
+            XCTAssertEqual(model.plan, .quiet)
+            model.changeConditions()
+            model.draft.wantsGuide = false
+            model.draft.soundChosen = true
+            try await submitDraft(model)
+            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertFalse(model.conditions.offers.contains(.guide))
         }
     }
 
@@ -217,6 +285,7 @@ final class DeepSeekFlowTests: XCTestCase {
             model.requestDeepSeek()
             model.sendOnce(try XCTUnwrap(model.consent?.id))
             try await settle(model)
+            model.editCard(readingCard)
             model.correct("只剩三分钟")
             model.dismissConsent()
             XCTAssertEqual(model.conditions.minutes, 5)
@@ -235,9 +304,132 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertEqual(model.session?.plan, .quiet)
             XCTAssertEqual(model.session?.minutes, 1)
             XCTAssertEqual(model.session?.note, sample.note)
+            XCTAssertEqual(model.session?.card, readingCard)
             model.finishEarly()
             model.leave()
         }
+    }
+
+    @MainActor
+    func testUnsupportedTwoMinutesStillRevokesWalkingAfterReselection() async throws {
+        try await checkReselection(sample, revoking: .walk, correction: "只剩两分钟，也不能出去了。")
+    }
+
+    @MainActor
+    func testUnsupportedTwoMinutesStillRevokesSoundAfterReselection() async throws {
+        let draft = RestDraft(minutes: 5, scene: .dorm, note: "我戴着耳机，想听一段放松引导。刚写好报告标题。")
+        try await checkReselection(draft, revoking: .guide, correction: "只剩两分钟，别出声。")
+    }
+
+    @MainActor
+    private func checkReselection(_ draft: RestDraft, revoking plan: RestPlan, correction: String) async throws {
+        for localOnly in [false, true] {
+            let spy = RecordingCloud()
+            let model = RestViewModel(store: store, cloud: spy)
+            model.draft = draft
+            try await submitDraft(model)
+            let initial = model.conditions
+            XCTAssertEqual(model.plan, plan)
+            model.editCard(readingCard)
+            model.correct(correction)
+            let cancelled = try XCTUnwrap(model.consent?.id)
+            model.dismissConsent()
+            model.sendOnce(cancelled)
+            XCTAssertEqual(model.page, .confirm)
+            XCTAssertEqual(model.conditions, initial)
+            XCTAssertEqual(model.plan, plan)
+
+            model.correct(correction)
+            let id = try XCTUnwrap(model.consent?.id)
+            if localOnly { model.stayLocal(id) } else { model.sendOnce(id) }
+            XCTAssertEqual(model.page, .home)
+            XCTAssertNil(model.draft.minutes)
+            XCTAssertFalse(model.preparing)
+            XCTAssertEqual(model.draft.note, draft.note)
+            XCTAssertEqual(model.returnCard, readingCard)
+            let calls = await spy.calls
+            XCTAssertEqual(calls.count, 1)
+
+            model.draft.minutes = 3
+            try await submitDraft(model)
+            XCTAssertEqual(model.conditions.minutes, 3)
+            XCTAssertFalse(model.conditions.offers.contains(plan))
+            XCTAssertNotEqual(model.plan, plan)
+            XCTAssertEqual(model.returnCard, readingCard)
+            let sent = await spy.calls
+            XCTAssertEqual(sent.count, 2)
+            let retry = try XCTUnwrap(sent.last)
+            XCTAssertNil(retry.correction)
+            if plan == .walk {
+                XCTAssertTrue(retry.draft.movementChosen)
+                XCTAssertFalse(retry.draft.canLeave)
+                XCTAssertFalse(model.conditions.canLeave)
+            } else {
+                XCTAssertTrue(retry.draft.soundChosen)
+                XCTAssertFalse(retry.draft.wantsGuide)
+                XCTAssertFalse(model.conditions.wantsGuide)
+            }
+        }
+    }
+
+    @MainActor
+    func testMissingDurationOldDurationAndMissingRestrictionKeepConfirmedLimits() async throws {
+        let cases: [(Int?, MovementIntent?, String)] = [
+            (nil, .stay, "durationMismatch"), (5, .stay, "durationMismatch"), (1, nil, "movementMismatch")
+        ]
+        for (minutes, movement, reason) in cases {
+            let reply = AssistanceReply(plans: [.ease], card: ReturnCard(nextAction: "接着看教材第 42 页图 3 下面那段"),
+                                        movement: movement, minutes: minutes)
+            let model = RestViewModel(store: store, cloud: RecordingCloud(correctionReply: reply))
+            model.draft = sample
+            try await submitDraft(model)
+            model.editCard(readingCard)
+            model.correct("只剩一分钟，也不能出去了。")
+            model.sendOnce(try XCTUnwrap(model.consent?.id))
+            try await settle(model)
+            #if DEBUG
+            XCTAssertEqual(model.lastReviewCode, "rejected." + reason)
+            #endif
+            XCTAssertFalse(model.usingDeepSeek)
+            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertEqual(model.conditions.minutes, 1)
+            XCTAssertFalse(model.conditions.canLeave)
+            XCTAssertEqual(model.returnCard, readingCard)
+            XCTAssertEqual(model.draft.note, sample.note)
+        }
+    }
+
+    @MainActor
+    func testDelayedCorrectionCannotReplaceTheNextBreak() async throws {
+        let spy = RecordingCloud()
+        let model = RestViewModel(store: store, cloud: spy)
+        model.draft = sample
+        try await submitDraft(model)
+        model.editCard(readingCard)
+        model.correct("只剩一分钟，也不能出去了。")
+        await spy.pauseNextCall()
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        try await spy.waitUntilPaused()
+        XCTAssertTrue(model.preparing)
+        model.start()
+        XCTAssertEqual(model.session?.minutes, 1)
+        XCTAssertEqual(model.session?.plan, .quiet)
+        XCTAssertEqual(model.session?.card, readingCard)
+        model.finishEarly()
+        model.leave()
+
+        let next = RestDraft(minutes: 3, note: "回来先检查请求。")
+        model.draft = next
+        model.start(timerOnly: true)
+        let current = model.session
+        await spy.finish()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(model.page, .resting)
+        XCTAssertEqual(model.session, current)
+        XCTAssertEqual(model.session?.note, next.note)
+        XCTAssertNil(model.returnCard)
+        XCTAssertFalse(model.usingDeepSeek)
+        XCTAssertEqual(try store.read().session, current)
     }
 
     @MainActor
@@ -348,23 +540,32 @@ private struct FixedResult: RestAssistant {
 /// Explicit test double. It never creates a network session or consumes a key.
 private actor RecordingCloud: RestAssistant {
     private(set) var calls = [AssistanceRequest]()
-    private let pause: Bool
+    private var pause: Bool
     private let unavailable: Bool
     private let failOnCorrection: Bool
+    private let correctionReply: AssistanceReply?
     private var pending: CheckedContinuation<Void, Never>?
 
-    init(pause: Bool = false, unavailable: Bool = false, failOnCorrection: Bool = false) {
+    init(pause: Bool = false, unavailable: Bool = false, failOnCorrection: Bool = false,
+         correctionReply: AssistanceReply? = nil) {
         self.pause = pause
         self.unavailable = unavailable
         self.failOnCorrection = failOnCorrection
+        self.correctionReply = correctionReply
     }
 
     func analyze(_ request: AssistanceRequest) async throws -> AssistanceReply {
         calls.append(request)
         if unavailable || (failOnCorrection && request.correction != nil) { throw URLError(.cannotConnectToHost) }
-        if pause { await withCheckedContinuation { pending = $0 } }
+        if pause {
+            pause = false
+            await withCheckedContinuation { pending = $0 }
+        }
+        if request.correction != nil, let correctionReply { return correctionReply }
         return PreviewAssistant().interpret(request)
     }
+
+    func pauseNextCall() { pause = true }
 
     func waitUntilPaused() async throws {
         let limit = ContinuousClock.now.advanced(by: .seconds(1))

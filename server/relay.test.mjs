@@ -80,7 +80,7 @@ for (const [providerName, endpoint, model] of [
         assert.ok(!Object.hasOwn(body, 'response_format'));
       }
       assert.deepEqual(body.messages.map(m => m.role), ['system', 'user']);
-      assert.match(body.messages[0].content, /JSON/i);
+      assert.equal(body.messages[0].content, instruction);
       assert.deepEqual(JSON.parse(body.messages[1].content), data);
     }
     assert.equal(calls.length, 2);
@@ -125,9 +125,63 @@ test('prompt demonstrates the eight fields with evidence independent of selected
   assert.equal(validReply(output, example), true);
   assert.equal(output.minutes, null);
   assert.ok(output.progress.includes('还没'));
+  assert.match(instruction, /JSON/u);
   assert.match(instruction, /，,。；;！!/u);
   assert.match(instruction, /问号/u);
   assert.match(instruction, /换行/u);
+});
+
+test('prompt keeps known counts separate from planned checks and honors a feasible guide request', () => {
+  const pairs = [...instruction.matchAll(/^输入示例 (.+)\n输出示例 (.+)$/gmu)];
+  assert.ok(pairs.length >= 2);
+  const example = JSON.parse(pairs[1][1]);
+  const output = JSON.parse(pairs[1][2]);
+  assert.equal(validInput(example), true);
+  assert.equal(validReply(output, example), true);
+  assert.equal(example.sound, 'unspecified');
+  assert.ok([3, 5].includes(example.minutes));
+  assert.equal(output.wantsGuide, true);
+  assert.equal(output.plans[0], 'guide');
+  assert.equal(output.minutes, null);
+  assert.equal(output.movement, null);
+  assert.match(output.reasonQuote, /想听.*引导/u);
+  assert.match(output.progress, /有 \d+ 行/u);
+  assert.match(output.nextAction, /核对.*几行/u);
+  assert.equal(example.note, output.reasonQuote + '。' + output.progress + '，回来' + output.nextAction + '。');
+  assert.match(instruction, /手选静音[^。]*优先/u);
+  assert.match(instruction, /新时长[^。]*minutes[^。]*movement[^。]*stay/u);
+  assert.match(instruction, /纯问句/u);
+});
+
+test('the relay checks exact source inclusion and leaves whole-clause roles to Swift', async t => {
+  const data = { ...input, note: '清单有 13 个项目，回来检查哪些需要补图。' };
+  const progress = '清单有 13 个项目';
+  const nextAction = '检查哪些需要补图';
+  const diagnostics = [];
+  let candidate;
+  let calls = 0;
+  const url = await setup(t, async () => {
+    calls++;
+    return completion(candidate);
+  }, { onFailure: message => diagnostics.push(message) });
+  for (const card of [
+    { progress, nextAction }, { progress: null, nextAction },
+    { progress: '13 个项目', nextAction }, { progress: nextAction, nextAction: progress }
+  ]) {
+    candidate = { ...reply, ...card };
+    const response = await post(url, data);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), candidate);
+  }
+  assert.deepEqual(diagnostics, []);
+  candidate = { ...reply, progress: '清单有13个项目', nextAction };
+  const response = await post(url, data);
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: 'upstream_failed' });
+  assert.equal(calls, 5);
+  assert.equal(diagnostics.length, 1);
+  assert.match(diagnostics[0], /^\[relay\.progress_excerpt\]/u);
+  assert.doesNotMatch(diagnostics[0], /清单|补图|fixture-only/u);
 });
 
 test('the relay preserves empty cards, echoed minutes and punctuation for Swift validation', async t => {

@@ -47,10 +47,31 @@ enum CorrectionIssue: Error {
 
 /// These are the only validation details allowed in Debug diagnostics.
 /// Never attach the draft, a model value or a decoding error to a code.
-enum SuggestionRejection: String, Error {
+enum SuggestionRejection: Error, Equatable {
+    enum ProgressIssue: String {
+        case missing, outsideSource, partialClause, multipleClauses, wrongRole, conflictingFacts
+    }
+
     case invalidPlans, noFeasiblePlan
-    case missingCard, emptyCard, progressMismatch, actionMismatch
+    case missingCard, emptyCard, progressMismatch(ProgressIssue), actionMismatch
     case durationMismatch, needMismatch, movementMismatch, soundMismatch
+
+    #if DEBUG
+    var code: String {
+        switch self {
+        case .invalidPlans: "invalidPlans"
+        case .noFeasiblePlan: "noFeasiblePlan"
+        case .missingCard: "missingCard"
+        case .emptyCard: "emptyCard"
+        case .progressMismatch: "progressMismatch"
+        case .actionMismatch: "actionMismatch"
+        case .durationMismatch: "durationMismatch"
+        case .needMismatch: "needMismatch"
+        case .movementMismatch: "movementMismatch"
+        case .soundMismatch: "soundMismatch"
+        }
+    }
+    #endif
 }
 
 extension RestAssistant {
@@ -118,9 +139,9 @@ struct CheckedSuggestion {
         guard var card = reply.card else { throw SuggestionRejection.missingCard }
         if online {
             card = try PreviewAssistant.verifiedCard(card, in: request.draft.note, known: evidence.card)
-        } else if card != evidence.card { throw SuggestionRejection.progressMismatch }
+        } else if card != evidence.card { throw SuggestionRejection.progressMismatch(.conflictingFacts) }
         self.online = online
-        reasonQuote = online ? PreviewAssistant.verifiedReason(reply.reasonQuote, for: request, card: card) : nil
+        let quote = online ? PreviewAssistant.verifiedReason(reply.reasonQuote, for: request, card: card) : nil
         var selected = request.draft
         var differences = [String]()
         if let minutes = reply.minutes ?? evidence.minutes {
@@ -133,7 +154,7 @@ struct CheckedSuggestion {
         }
         if let need = reply.need ?? evidence.need {
             guard evidence.need == need ||
-                    (online && !isCorrection && evidence.need == nil && reasonQuote != nil && need != .stiff)
+                    (online && !isCorrection && evidence.need == nil && quote != nil && need != .stiff)
             else { throw SuggestionRejection.needMismatch }
             if selected.need == nil || isCorrection {
                 selected.need = need
@@ -154,16 +175,19 @@ struct CheckedSuggestion {
                 differences.append("保留你手选的离座条件，这次不安排走动。")
             }
         }
-        if evidence.wantsGuide == false || reply.wantsGuide == false {
-            if selected.wantsGuide && !isCorrection { differences.append("原话限制声音，这次保持静音。") }
-            selected.wantsGuide = false
-        } else if reply.wantsGuide == true {
-            guard evidence.wantsGuide == true else { throw SuggestionRejection.soundMismatch }
+        // The user's explicit request can rank guidance even if the model
+        // omitted it. Corrections already require agreement on every change.
+        if evidence.wantsGuide == true {
             if !selected.soundChosen || isCorrection {
                 selected.wantsGuide = true
             } else if !selected.wantsGuide {
                 differences.append("保留你手选的静音设置。")
             }
+        } else if evidence.wantsGuide == false || reply.wantsGuide == false {
+            if selected.wantsGuide && !isCorrection { differences.append("原话限制声音，这次保持静音。") }
+            selected.wantsGuide = false
+        } else if reply.wantsGuide == true {
+            throw SuggestionRejection.soundMismatch
         }
         if isCorrection {
             if reply.movement != nil { selected.movementChosen = true }
@@ -173,12 +197,14 @@ struct CheckedSuggestion {
         selected.note = ""
         let offers = selected.offers
         if let supported = reply.plans.first(where: offers.contains) {
-            first = supported
+            first = offers.contains(.guide) ? .guide : supported
         } else if !online && (!differences.isEmpty || evidence.movement == .stay || evidence.wantsGuide == false) {
             first = .quiet
         } else {
             throw SuggestionRejection.noFeasiblePlan
         }
+        // A reason for the model's first pick must not justify a different plan.
+        reasonQuote = first == reply.plans.first ? quote : nil
         conditions = selected
         self.card = card
         self.differences = differences

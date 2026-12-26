@@ -78,20 +78,33 @@ private struct ParsedNote {
             } else if clause.contains("回来") {
                 uncertain = true
             } else if Self.isProgress(clause) {
-                if progress != nil { uncertain = true }
-                progress = clause
+                if Self.hasFutureLead(clause) {
+                    // A planned check can include a quantity. Verify only the
+                    // complete action, including its future marker.
+                    if nextAction != nil { uncertain = true }
+                    nextAction = clause
+                } else {
+                    if progress != nil { uncertain = true }
+                    progress = clause
+                }
             } else {
                 conditions.append(clause)
                 if !BreakSignals(clause).isRecognized { uncertain = true }
             }
         }
         // 任务句里的时长或动词不能改变休息安排。
-        signals = BreakSignals(conditions.joined(separator: "，"))
+        var parsed = BreakSignals(conditions.joined(separator: "，"))
+        if uncertain && parsed.guide == true { parsed.guide = nil }
+        signals = parsed
         card = uncertain ? nil : ReturnCard(progress: progress, nextAction: nextAction)
     }
 
     private static func isDeferral(_ text: String) -> Bool {
         text.matches(#"^(回来之后|回来后?|休息完|等会儿?|待会儿?)?再(说|决定|考虑)吧?$"#)
+    }
+
+    static func hasFutureLead(_ text: String) -> Bool {
+        text.matches(#"^我?(稍后|待会儿?|等会儿?|打算|准备(?!好|工作|阶段))"#)
     }
 
     /// A single unanswered question can legitimately produce no task. Mixed
@@ -134,16 +147,26 @@ extension PreviewAssistant {
             guard let trimmed = ParsedNote.excerpt(value, in: note) else { throw mismatch }
             return trimmed
         }
-        let card = try ReturnCard(progress: excerpt(raw.progress, mismatch: .progressMismatch),
+        let card = try ReturnCard(progress: excerpt(raw.progress, mismatch: .progressMismatch(.outsideSource)),
                                   nextAction: excerpt(raw.nextAction, mismatch: .actionMismatch))
         guard card.progress != card.nextAction else { throw SuggestionRejection.actionMismatch }
         if card == known { return card }
+        let clauses = ParsedNote.clauses(in: note)
+        if let fact = card.progress, !clauses.contains(fact) {
+            if fact == known?.nextAction { throw SuggestionRejection.progressMismatch(.wrongRole) }
+            let spansClauses = ParsedNote.clauses(in: fact).count > 1
+            throw SuggestionRejection.progressMismatch(spansClauses ? .multipleClauses : .partialClause)
+        }
         var progress = card.progress
         var next = card.nextAction
-        for clause in ParsedNote.clauses(in: note) {
+        for clause in clauses {
             if let recognized = ParsedNote(clause).card {
                 if let fact = recognized.progress {
-                    guard progress == fact else { throw SuggestionRejection.progressMismatch }
+                    guard let supplied = card.progress else { throw SuggestionRejection.progressMismatch(.missing) }
+                    guard progress == fact else {
+                        let otherFact = ParsedNote(supplied).card?.progress != nil
+                        throw SuggestionRejection.progressMismatch(otherFact ? .conflictingFacts : .wrongRole)
+                    }
                     progress = nil
                 }
                 if let action = recognized.nextAction {
@@ -153,19 +176,19 @@ extension PreviewAssistant {
                 continue
             }
             if ParsedNote.isQuestion(clause) { continue }
-            if clause.matches(#"^我?(稍后|待会儿?|等会儿?|打算|准备)"#) {
+            if ParsedNote.hasFutureLead(clause) {
                 guard next == clause else { throw SuggestionRejection.actionMismatch }
                 next = nil
             } else if clause == progress {
                 guard !clause.mentions("回来", "打算", "准备", "接下来", "下一步")
-                else { throw SuggestionRejection.progressMismatch }
+                else { throw SuggestionRejection.progressMismatch(.wrongRole) }
                 progress = nil
             } else if clause == next {
                 guard !clause.mentions("还没", "尚未") else { throw SuggestionRejection.actionMismatch }
                 next = nil
             }
         }
-        guard progress == nil else { throw SuggestionRejection.progressMismatch }
+        guard progress == nil else { throw SuggestionRejection.progressMismatch(.wrongRole) }
         guard next == nil else { throw SuggestionRejection.actionMismatch }
         return card
     }
@@ -200,11 +223,10 @@ private struct BreakSignals {
         }
 
         if text.matches(#"(不|别|没|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意|要)?再?(听|出声|播|放|开声|开音)"#)
-            || text.mentions("静音", "不要声音", "声音关", "只想安静")
+            || text.mentions("静音", "不要声音", "声音关", "只想安静", "静休", "静一静")
             || (text.contains("室友") && text.contains("睡")) {
             guide = false
-        } else if !uncertain && text.mentions("想听", "我要听", "请播放", "帮我放", "愿意听")
-                    && text.mentions("引导", "冥想", "放松音频") {
+        } else if !uncertain && !text.mentions("算了", "不方便", "安静") && Self.requestsGuide(text) {
             guide = true
         }
 
@@ -221,6 +243,19 @@ private struct BreakSignals {
         minutes = Self.duration(in: text)
         isRecognized = movement != nil || guide != nil || need != nil || minutes != nil
             || permission || walking || text.mentions("耳机", "想休息", "想歇")
+    }
+
+    // Require a present, personal request in one clause. Mere equipment,
+    // reported speech and a future study activity cannot authorize sound.
+    private static func requestsGuide(_ text: String) -> Bool {
+        let clauses = ParsedNote.clauses(in: text)
+        // An unfamiliar equipment clause could describe a missing or broken headset.
+        guard clauses.filter({ $0.contains("耳机") }).allSatisfy({
+            $0.matches(#"^我?(现在)?(已(经)?)?(戴着|戴好|戴上|有|带着|带|连上|连接好)了?(蓝牙|有线)?耳机(了)?$"#)
+        }) else { return false }
+        return clauses.contains {
+            $0.matches(#"^我?(现在)?也?(想听|要听|请播放|帮我放|愿意听)(一段|一下)?(放松引导|引导|冥想|放松音频)[吧啊]?$"#)
+        }
     }
 
     private static func duration(in text: String) -> Int? {
