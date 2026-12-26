@@ -29,6 +29,8 @@
 
 **环境**　iOS 18.0 及以上，iPhone 竖屏，Xcode 16 或更新版本。Swift + SwiftUI + Observation，轻量 MVVM。无需第三方依赖、账号、模型密钥或联网。Windows 端编辑源码，Mac 端使用同一个工程编译。
 
+**日常测试只用 iPhone 16 Pro 模拟器**，覆盖离线流程、界面操作和 DeepSeek 联调。真机音频、锁屏和断网按[专项验收清单](docs/HANDOFF.md#后续待测)另测。
+
 1. 在 Mac 上从仓库根目录执行 `open app/Recess.xcodeproj`。选择共享方案 **Recess** 和 **iPhone 16 Pro** 模拟器，使用已安装的 iOS 18.0 或更高版本运行时。
 2. 按 ⌘R 启动。先按[离线验收说明](docs/HANDOFF.md)走一遍样本 G，再用 ⌘U 运行单元和界面测试。
 3. 命令行也可从仓库根目录运行以下命令。多版本并存时可将 `OS=latest` 改为已安装的具体版本。
