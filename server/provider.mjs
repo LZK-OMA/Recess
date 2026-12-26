@@ -44,7 +44,10 @@ export function statusError(status) {
 
 // Share idle TLS connections between the optional model check and later
 // authorized calls to the same origin. Never pre-send, redirect or retry a POST.
-const pool = new https.Agent({ keepAlive: true, timeout: 25_000, maxFreeSockets: 2 });
+// R5 serial UI calls frequently left 26–55 s between requests. This is an
+// idle socket limit only. Active calls still have a single 2.8 s budget.
+export const idleLimitMs = 60_000;
+const pool = new https.Agent({ keepAlive: true, timeout: idleLimitMs, maxFreeSockets: 2 });
 
 export function requestUpstream(url, { method, headers, signal, body }, onSent) {
   return new Promise((resolve, reject) => {

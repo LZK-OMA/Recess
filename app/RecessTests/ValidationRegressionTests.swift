@@ -13,6 +13,19 @@ final class ValidationRegressionTests: XCTestCase {
         return CheckedSuggestion(request: AssistanceRequest(draft: draft), reply: reply, online: true)
     }
 
+    private func assertRejectedCards(_ cases: [(ReturnCard, SuggestionRejection)],
+                                     request: AssistanceRequest, reply: AssistanceReply,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        for (card, issue) in cases {
+            var invalid = reply
+            invalid.card = card
+            XCTAssertThrowsError(try CheckedSuggestion(validating: request, reply: invalid, online: true),
+                                 file: file, line: line) {
+                XCTAssertEqual($0 as? SuggestionRejection, issue, file: file, line: line)
+            }
+        }
+    }
+
     func testSampleCFinalPeriodPreservesExactReadingPosition() throws {
         let position = "接着看教材第 42 页图 3 下面那段"
         let reply = AssistanceReply(plans: [.walk], card: ReturnCard(nextAction: position + "。"),
@@ -20,6 +33,71 @@ final class ValidationRegressionTests: XCTestCase {
         let result = try XCTUnwrap(checked(sampleC, reply, minutes: 5, scene: .classroom))
         XCTAssertEqual(result.first, .walk)
         XCTAssertEqual(result.card, ReturnCard(nextAction: position))
+    }
+
+    func testSampleCReadingPositionStaysAnActionBeforeAndAfterCorrection() throws {
+        let action = "接着看教材第 42 页图 3 下面那段"
+        let card = ReturnCard(nextAction: action)
+        let initial = AssistanceRequest(draft: RestDraft(minutes: 5, scene: .classroom, note: sampleC))
+        let walk = AssistanceReply(plans: [.walk], card: card, need: .stiff, movement: .walk)
+        let original = try CheckedSuggestion(validating: initial, reply: walk, online: true)
+        XCTAssertEqual(original.first, .walk)
+        XCTAssertEqual(original.card, card)
+
+        var current = original.conditions
+        current.note = sampleC
+        let revision = AssistanceRequest(draft: current, correction: "只剩一分钟，也不能出去了。")
+        let stay = AssistanceReply(plans: [.ease], card: card, movement: .stay, minutes: 1)
+        let revised = try CheckedSuggestion(validating: revision, reply: stay, online: true)
+        XCTAssertEqual(revised.card, card)
+        XCTAssertEqual(revised.conditions.minutes, 1)
+        XCTAssertFalse(revised.conditions.canLeave)
+        XCTAssertFalse(revised.conditions.wantsGuide)
+
+        for (request, reply) in [(initial, walk), (revision, stay)] {
+            assertRejectedCards([
+                (ReturnCard(progress: "第 42 页图 3", nextAction: action), .progressMismatch(.partialClause)),
+                (ReturnCard(progress: action), .progressMismatch(.wrongRole)),
+                (ReturnCard(progress: "回来" + action, nextAction: action), .progressMismatch(.wrongRole)),
+                (ReturnCard(nextAction: "接着看教材第 42 页图 3"), .actionMismatch(.partialClause)),
+                (ReturnCard(nextAction: "接着看教材第 42 页图 2 下面那段"), .actionMismatch(.outsideSource)),
+                (ReturnCard(nextAction: "接着看教材第 43 页图 3 下面那段"), .actionMismatch(.outsideSource))
+            ], request: request, reply: reply)
+        }
+        assertRejectedCards([
+            (ReturnCard(progress: "只剩一分钟", nextAction: action), .progressMismatch(.outsideSource))
+        ], request: revision, reply: stay)
+    }
+
+    func testReadingPositionCannotReplaceOrHidePreviousProgress() throws {
+        let action = "接着看教材第 42 页图 3 下面那段"
+        for fact in ["我已经看到教材第 41 页", "刚看到了第 41 页", "还没看教材第 41 页"] {
+            let note = "\(fact)，回来\(action)。"
+            let request = AssistanceRequest(draft: RestDraft(minutes: 3, note: note))
+            let card = ReturnCard(progress: fact, nextAction: action)
+            let reply = AssistanceReply(plans: [.quiet], card: card)
+            XCTAssertEqual(try CheckedSuggestion(validating: request, reply: reply, online: true).card, card)
+            assertRejectedCards([
+                (ReturnCard(nextAction: action), .progressMismatch(.missing)),
+                (ReturnCard(progress: "第 41 页", nextAction: action), .progressMismatch(.partialClause)),
+                (ReturnCard(progress: "回来" + action, nextAction: fact), .progressMismatch(.wrongRole)),
+                (ReturnCard(progress: fact), .actionMismatch(.missing))
+            ], request: request, reply: reply)
+        }
+    }
+
+    func testV3PlannedAppendixNeedsBothTheIntentAndTheCompleteObject() throws {
+        let action = "我打算找出共 6 页的附录"
+        let request = AssistanceRequest(draft: RestDraft(minutes: 3, scene: .library, note: action + "。"))
+        let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: action + "。"))
+        let accepted = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(accepted.card, ReturnCard(nextAction: action))
+        assertRejectedCards([
+            (ReturnCard(nextAction: "打算找出共 6 页的附录"), .actionMismatch(.partialClause)),
+            (ReturnCard(nextAction: "我打算找出共 6 页"), .actionMismatch(.partialClause)),
+            (ReturnCard(nextAction: "我打算找出共 8 页的附录"), .actionMismatch(.outsideSource)),
+            (ReturnCard(progress: "共 6 页", nextAction: action), .progressMismatch(.partialClause))
+        ], request: request, reply: reply)
     }
 
     func testSampleETrailingSeparatorsPreserveBothFieldsAndRestriction() throws {

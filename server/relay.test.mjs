@@ -3,9 +3,9 @@ import { once } from 'node:events';
 import { Agent, createServer, request } from 'node:http';
 import https from 'node:https';
 import { test } from 'node:test';
-import { instruction, replyIssue, validInput, validReply } from './contract.mjs';
+import { instruction, instructionFor, replyIssue, validInput, validReply } from './contract.mjs';
 import { checkModel, providerFor, requestUpstream } from './provider.mjs';
-import { createRelay } from './relay.mjs';
+import { createRelay, intervalGroup } from './relay.mjs';
 
 const input = {
   note: '还没看第 12 页，回来先看插图。', minutes: 3,
@@ -170,10 +170,10 @@ test('prompt demonstrates the eight fields with evidence independent of selected
 });
 
 test('prompt keeps known counts separate from planned checks and honors a feasible guide request', () => {
-  const pairs = [...instruction.matchAll(/^输入示例 (.+)\n输出示例 (.+)$/gmu)];
-  assert.ok(pairs.length >= 2);
-  const example = JSON.parse(pairs[1][1]);
-  const output = JSON.parse(pairs[1][2]);
+  const prompt = instructionFor({ note: '数据有 8 条，回来核对剩几条。' });
+  assert.equal(instructionFor({ note: '我想听一段引导。' }), prompt);
+  const example = JSON.parse(prompt.match(/^输入示例 (.+)$/mu)[1]);
+  const output = JSON.parse(prompt.match(/^输出示例 (.+)$/mu)[1]);
   assert.equal(validInput(example), true);
   assert.equal(validReply(output, example), true);
   assert.equal(example.sound, 'unspecified');
@@ -189,6 +189,67 @@ test('prompt keeps known counts separate from planned checks and honors a feasib
   assert.match(instruction, /手选静音[^。]*优先/u);
   assert.match(instruction, /新时长[^。]*minutes[^。]*movement[^。]*stay/u);
   assert.match(instruction, /纯问句/u);
+});
+
+test('each prompt has one fixed eight-field example and never interpolates the user note', () => {
+  const prompts = new Set();
+  for (const data of [
+    { note: 'private-note' }, { note: '有 10 条，private-note' },
+    { note: '我打算查看共 6 页的附录。private-note' },
+    { note: '回来读第 23 页。private-note' },
+    { note: '休息完再看图 5，private-note', correction: 'private-update' }
+  ]) {
+    const prompt = instructionFor(data);
+    prompts.add(prompt);
+    assert.doesNotMatch(prompt, /private-|第 23 页|图 5/);
+    const pairs = [...prompt.matchAll(/^输入示例 (.+)\n输出示例 (.+)$/gmu)];
+    assert.equal(pairs.length, 1);
+    const example = JSON.parse(pairs[0][1]);
+    const output = JSON.parse(pairs[0][2]);
+    assert.ok(validInput(example) && validReply(output, example));
+    if (data.note.includes('打算')) {
+      assert.equal(output.progress, null);
+      assert.match(output.nextAction, /^我打算.+页.+/);
+      assert.equal(example.note, output.nextAction + '。');
+    }
+  }
+  assert.equal(prompts.size, 5);
+});
+
+test('future reading locations remain one action before and after a correction', async t => {
+  const action = '接着看教材第 42 页图 3 下面那段';
+  const note = '坐久了有点僵，能出去走两步。回来' + action + '。';
+  const original = { note, minutes: 5, scene: 'classroom', movement: 'unspecified', sound: 'unspecified' };
+  const revision = { ...original, need: 'stiff', movement: 'walk', correction: '只剩一分钟，也不能出去了。' };
+  const correct = { ...reply, plans: ['walk'], movement: 'walk', need: 'stiff', progress: null, nextAction: action };
+  const revised = { ...correct, plans: ['ease'], movement: 'stay', minutes: 1, need: null };
+  let candidate;
+  let upstream;
+  const url = await setup(t, async (_, options) => {
+    upstream = JSON.parse(options.body).messages;
+    return completion(candidate);
+  });
+  for (const [request, result] of [[original, correct], [revision, revised]]) {
+    candidate = result;
+    assert.deepEqual(await (await post(url, request)).json(), result);
+    assert.deepEqual(JSON.parse(upstream[1].content), request);
+    const prompt = upstream[0].content;
+    assert.match(prompt, /卡片始终只摘 note，改口也不变/);
+    assert.ok(!prompt.includes(action));
+    const example = JSON.parse(prompt.match(/^输出示例 (.+)$/mu)[1]);
+    assert.equal(example.progress, null);
+    assert.equal(example.nextAction, '接着读讲义第 18 页表 2 下的注释');
+    assert.equal(example.movement, result.movement);
+    assert.equal(example.minutes, request.correction ? 3 : null);
+    // Never turn a partial/wrong-role model answer into a successful card.
+    // Exact substrings still have to pass verifiedCard in Swift.
+    for (const progress of ['第 42 页图 3', action]) {
+      candidate = { ...result, progress };
+      assert.deepEqual(await (await post(url, request)).json(), candidate);
+    }
+    candidate = { ...result, nextAction: action.replace('42', '43') };
+    assert.equal((await post(url, request)).status, 502);
+  }
 });
 
 test('the relay checks exact source inclusion and leaves whole-clause roles to Swift', async t => {
@@ -375,7 +436,7 @@ test('upstream deadline aborts the provider and returns a safe timeout', async t
   assert.match(diagnostics[0], /^\[relay\.upstream_timeout\] .*超时/u);
   assert.equal(timings.length, 1);
   assert.deepEqual(timings[0], {
-    outcome: 'timeout', timeoutMs: 30, connection: 'unknown', last: 'start',
+    outcome: 'timeout', timeoutMs: 30, connection: 'unknown', gap: 'first', last: 'start',
     sentMs: null, headersMs: null, bodyMs: null, checkedMs: null,
     totalMs: timings[0].totalMs, reasonDropped: false
   });
@@ -439,6 +500,14 @@ test('timing separates completed reads from decoding and validation failures', a
   assert.doesNotMatch(JSON.stringify(events), /private|fixture|插图|Bearer|reply|Authorization/);
 });
 
+test('idle interval buckets are separate from actual connection reuse and request deadlines', () => {
+  assert.equal(intervalGroup(100), 'first');
+  assert.equal(intervalGroup(25_100, 100), 'short');
+  assert.equal(intervalGroup(25_101, 100), 'medium');
+  assert.equal(intervalGroup(60_100, 100), 'medium');
+  assert.equal(intervalGroup(60_101, 100), 'long');
+});
+
 test('one connection serves the model check and serial POSTs without retry or redirect', async t => {
   const timings = [];
   const requests = [];
@@ -480,6 +549,7 @@ test('one connection serves the model check and serial POSTs without retry or re
   assert.equal(transport.mock.callCount(), 9);
   const pool = transport.mock.calls[0].arguments[1].agent;
   assert.ok(pool instanceof https.Agent && pool.options.keepAlive);
+  assert.equal(pool.options.timeout, 60_000);
   assert.ok(transport.mock.calls.every(c => c.arguments[1].agent === pool));
   assert.equal(requests.length, 9);
   assert.equal(requests[0].path, '/v1/models');
@@ -491,6 +561,8 @@ test('one connection serves the model check and serial POSTs without retry or re
     assert.equal(JSON.parse(req.body).messages[1].content, JSON.stringify(input));
   }
   assert.equal(timings.length, 8);
+  assert.equal(timings[0].gap, 'first');
+  assert.ok(timings.slice(1).every(t => t.gap === 'short'));
   assert.deepEqual(timings.slice(0, 4).map(t => t.connection), ['reused', 'reused', 'reused', 'new']);
   for (const e of timings.filter(t => t.outcome === 'ok')) {
     const times = [e.sentMs, e.headersMs, e.bodyMs, e.checkedMs, e.totalMs];

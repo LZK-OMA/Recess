@@ -1,9 +1,10 @@
-// One serial relay session on stdin. Keep only anonymous counts and timings.
+// One serial relay or Debug App session on stdin. Keep only counts and timings.
 import { createInterface } from 'node:readline';
 
 const prefix = '[relay.timing]';
 const outcomes = ['ok', 'timeout', 'failed', 'cancelled'];
 const connections = ['new', 'reused', 'unknown'];
+const gaps = ['first', 'short', 'medium', 'long', 'overlap'];
 const stages = ['start', 'sent', 'headers', 'body', 'checked'];
 const counts = keys => Object.fromEntries(keys.map(key => [key, 0]));
 const millis = value => Number.isSafeInteger(value) && value >= 0;
@@ -12,6 +13,7 @@ function parseTiming(text) {
   const row = JSON.parse(text);
   const last = stages.indexOf(row.last);
   if (!outcomes.includes(row.outcome) || !connections.includes(row.connection) ||
+      (row.gap !== undefined && !gaps.includes(row.gap)) ||
       !millis(row.timeoutMs) || !row.timeoutMs || !millis(row.totalMs) ||
       typeof row.reasonDropped !== 'boolean' || last < 0 ||
       (row.outcome === 'ok' && row.last !== 'checked')) throw new Error();
@@ -37,6 +39,8 @@ function newGroup() {
     n: 0, longest: 0, late: 0, dropped: 0,
     outcomes: counts(outcomes), connections: counts(connections),
     timeoutAt: counts(stages), timeoutByConnection: counts(connections),
+    headersByConnection: Object.fromEntries(connections.map(key => [key, []])),
+    gaps: new Map(),
     deltas: stages.slice(1).map(() => []), totals: [], okTotals: []
   };
 }
@@ -62,6 +66,14 @@ function report(timeoutMs, g) {
     console.log('各类连接超时率', connections.filter(key => g.connections[key])
       .map(key => `${key} ${share(g.timeoutByConnection[key], g.connections[key])}`).join('  '));
   }
+  for (const [gap, row] of g.gaps) {
+    console.log(`间隔 ${gap}  连接复用 ${share(row.reused, row.n)}  超时 ${share(row.timeout, row.n)}`);
+  }
+  for (const connection of connections) {
+    if (g.connections[connection]) {
+      console.log(`${connection} sent→headers (ms)`, percentiles(g.headersByConnection[connection]));
+    }
+  }
   console.log(`超过 3 秒才 ok，占全部 ${share(g.late, g.n)}，占 ok ${share(g.late, g.outcomes.ok)}`);
   console.log('丢弃可选理由', share(g.dropped, g.n));
   console.log('分段耗时（ms，最近秩，仅计起止均可测的阶段）');
@@ -80,10 +92,28 @@ async function main() {
     return fail('用法 node server/summarize.mjs < session.log');
   }
   const groups = new Map();
+  const app = { analyze: [], terminal: [], localVisible: [] };
+  let sends = 0, lastStage, lastMs;
   let line = 0, streak = 0, previous;
   for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     line++;
     const text = raw.trimStart();
+    // App logs can have a timestamp from the test driver. A cancelled request
+    // may end without a terminal marker. Never impute its missing duration.
+    const event = text.match(/^(?:[\d.]+ )?\[Recess\.timing\] (.*)$/);
+    if (event) {
+      const [, stage, elapsed] = event[1].match(/^stage=(send|analyze|terminal|localVisible) ms=(\d+)$/) ?? [];
+      const ms = Number(elapsed);
+      const next = { send: 'analyze', analyze: 'terminal', terminal: 'localVisible' };
+      if (!millis(ms) || (stage === 'send' ? ms !== 0 : next[lastStage] !== stage || ms < lastMs)) {
+        return fail(`第 ${line} 行 App 阶段或时间无效，未生成统计。`);
+      }
+      if (stage === 'send') sends++;
+      else app[stage].push(ms);
+      lastStage = stage;
+      lastMs = ms;
+      continue;
+    }
     if (!text.startsWith(prefix)) continue;
     let sample;
     try {
@@ -97,6 +127,16 @@ async function main() {
     g.n++;
     g.outcomes[row.outcome]++;
     g.connections[row.connection]++;
+    if (row.gap !== undefined) {
+      if (!g.gaps.has(row.gap)) g.gaps.set(row.gap, { n: 0, reused: 0, timeout: 0 });
+      const bucket = g.gaps.get(row.gap);
+      bucket.n++;
+      if (row.connection === 'reused') bucket.reused++;
+      if (row.outcome === 'timeout') bucket.timeout++;
+    }
+    if (row.sentMs !== null && row.headersMs !== null) {
+      g.headersByConnection[row.connection].push(row.headersMs - row.sentMs);
+    }
     if (row.reasonDropped) g.dropped++;
     g.totals.push(row.totalMs);
     g.deltas.forEach((values, i) => {
@@ -115,8 +155,16 @@ async function main() {
       g.longest = Math.max(g.longest, ++streak);
     }
   }
-  if (!groups.size) return fail('未找到 [relay.timing] 记录，未生成统计。');
-  console.log('仅统计代理请求，ok 仍须由 App 校验。');
+  if (!groups.size && !sends) return fail('未找到 [relay.timing] 或 [Recess.timing] 记录，未生成统计。');
+  if (sends) {
+    console.log(`App 点击发送 ${sends} 次，无终态 ${sends - app.terminal.length} 次`);
+    for (const [stage, values] of Object.entries(app)) {
+      console.log(`send→${stage} (ms)`, percentiles(values));
+    }
+    console.log('本地方案超过 3 秒才可见（仅已观测）',
+      share(app.localVisible.filter(ms => ms > 3000).length, app.localVisible.length));
+  }
+  if (groups.size) console.log('仅统计代理请求，ok 仍须由 App 校验。');
   for (const [timeoutMs, group] of groups) report(timeoutMs, group);
 }
 

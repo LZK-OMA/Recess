@@ -74,7 +74,11 @@ private struct RestFlow: View {
         .sheet(item: Binding(
             get: { model.consent },
             set: { if $0 == nil && model.consent != nil { model.dismissConsent() } }
-        )) { consent in
+        ), onDismiss: {
+            #if DEBUG
+            model.consentSheetDidClose()
+            #endif
+        }) { consent in
             DeepSeekConsentView(consent: consent, model: model)
         }
         .onChange(of: phase, initial: true) { _, phase in

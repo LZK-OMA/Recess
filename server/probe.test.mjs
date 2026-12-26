@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { probeOnce } from './probe.mjs';
+import { createCompletion } from './relay.mjs';
 
 test('the isolated probe requires an exact one-shot command, never arbitrary input or offline G', async () => {
   let calls = 0;
   const options = { apiKey: 'fixture-only', fetchImpl: async () => { calls++; } };
+  const run = createCompletion(options);
   const client = new AbortController();
   for (const command of ['', 'A', 'SEND G 3', 'SEND A 30', 'SEND A 2', 'SEND A 3\nSEND B 3', 'SEND 原话 5']) {
-    assert.equal(await probeOnce(command, options, client.signal), false);
+    assert.equal(await probeOnce(command, run, client.signal), false);
   }
   client.abort();
-  assert.equal(await probeOnce('SEND A 3', options, client.signal), false);
+  assert.equal(await probeOnce('SEND A 3', run, client.signal), false);
   assert.equal(calls, 0);
 });
 
@@ -26,8 +28,9 @@ test('each probe sends only the selected fictional input and reports one indepen
     },
     onTiming: entry => timings.push(entry)
   };
+  const run = createCompletion(options);
   for (const command of ['SEND A 3', 'SEND C 5', 'SEND E 8']) {
-    assert.equal(await probeOnce(command, options, new AbortController().signal), true);
+    assert.equal(await probeOnce(command, run, new AbortController().signal), true);
   }
   assert.equal(calls.length, 3);
   assert.deepEqual(calls[0], calls[2]);
@@ -37,5 +40,6 @@ test('each probe sends only the selected fictional input and reports one indepen
   });
   assert.doesNotMatch(JSON.stringify(calls), /history|expected|follow_up|silent/);
   assert.deepEqual(timings.map(t => t.timeoutMs), [3000, 5000, 8000]);
+  assert.deepEqual(timings.map(t => t.gap), ['first', 'short', 'short']);
   assert.ok(timings.every(t => t.outcome === 'failed'));
 });

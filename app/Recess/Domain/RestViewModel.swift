@@ -25,6 +25,32 @@ final class RestViewModel {
     @ObservationIgnored private(set) var lastReviewCode: String?
     @ObservationIgnored private(set) var lastProgressIssue: SuggestionRejection.ProgressIssue?
     @ObservationIgnored private(set) var lastActionIssue: SuggestionRejection.ActionIssue?
+    @ObservationIgnored private var sendTime: ContinuousClock.Instant?
+    @ObservationIgnored private var fallbackSendTime: ContinuousClock.Instant?
+    @ObservationIgnored private(set) var lastVisibleMs: Int?
+    private(set) var consentSheetClosed = false
+
+    // Relative times only. Never emit wall time, identifiers or request data.
+    private enum TimingStage: String { case analyze, terminal, localVisible }
+
+    @discardableResult
+    private func trace(_ stage: TimingStage, since start: ContinuousClock.Instant) -> Int {
+        let parts = start.duration(to: .now).components
+        let ms = Int(parts.seconds * 1_000 + parts.attoseconds / 1_000_000_000_000_000)
+        print("[Recess.timing] stage=\(stage.rawValue) ms=\(ms)")
+        return ms
+    }
+
+    func consentSheetDidClose() {
+        consentSheetClosed = true
+    }
+
+    func localPlanBecameVisible() {
+        guard let start = fallbackSendTime, consentSheetClosed, page == .confirm,
+              !preparing, !isPreview, plan == .quiet else { return }
+        fallbackSendTime = nil
+        lastVisibleMs = trace(.localVisible, since: start)
+    }
     #endif
 
     private enum ReviewEvent: String {
@@ -34,7 +60,7 @@ final class RestViewModel {
     }
 
     /// Emit only a fixed category for a current, authorized request.
-    /// No identifiers, timings, request fields, model output or error descriptions.
+    /// Timing markers are separate from this single terminal event.
     private func record(_ event: ReviewEvent, reason: SuggestionRejection? = nil) {
         #if DEBUG
         guard sendingOnline else { return }
@@ -48,6 +74,7 @@ final class RestViewModel {
         }
         lastReviewCode = code
         print("[Recess.ai] \(code)")
+        if let sendTime { trace(.terminal, since: sendTime) }
         #endif
     }
 
@@ -138,6 +165,7 @@ final class RestViewModel {
 
     func sendOnce(_ id: UUID) {
         guard let snapshot = consent, snapshot.id == id else { return }
+        let tapped = ContinuousClock.now
         dismissConsent()
         if snapshot.request.correction == nil {
             guard page == .home, draft == snapshot.request.draft else { return }
@@ -147,7 +175,7 @@ final class RestViewModel {
             guard page == .confirm, usingDeepSeek, !preparing,
                   applyLocalLimits(snapshot.request) else { return }
         }
-        analyze(snapshot.request, online: true)
+        analyze(snapshot.request, authorizedAt: tapped)
     }
 
     /// Keep all confirmed restrictions together, even when the requested
@@ -214,8 +242,9 @@ final class RestViewModel {
         }
     }
 
-    private func analyze(_ request: AssistanceRequest, online: Bool = false) {
+    private func analyze(_ request: AssistanceRequest, authorizedAt: ContinuousClock.Instant? = nil) {
         cancelRequest()
+        let online = authorizedAt != nil
         let id = UUID()
         let mode = online ? PreviewMode.off : previewMode
         let provider = online ? cloud : assistant
@@ -224,8 +253,16 @@ final class RestViewModel {
         lastReviewCode = nil
         lastProgressIssue = nil
         lastActionIssue = nil
+        lastVisibleMs = nil
+        if let authorizedAt {
+            sendTime = authorizedAt
+            consentSheetClosed = false
+            print("[Recess.timing] stage=send ms=0")
+            trace(.analyze, since: authorizedAt)
+        }
         #endif
-        let deadline = ContinuousClock.now.advanced(by: timeout)
+        // Include local preparation after the one-time send action in the budget.
+        let deadline = (authorizedAt ?? ContinuousClock.now).advanced(by: timeout)
         pendingID = id
         previewNotice = nil
         // Independent deadline: even a provider that ignores cancellation cannot
@@ -238,6 +275,10 @@ final class RestViewModel {
         work = Task { @MainActor [weak self] in
             do {
                 try Task.checkCancellation()
+                guard ContinuousClock.now < deadline else {
+                    self?.fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
+                    return
+                }
                 let checked = try await provider.checkedSuggestion(request, mode: mode, online: online)
                 guard let self, pendingID == id, page == .confirm else { return }
                 guard ContinuousClock.now < deadline else {
@@ -305,13 +346,23 @@ final class RestViewModel {
 
     private func fallback(id: UUID, event: ReviewEvent, reason: SuggestionRejection? = nil, notice: String) {
         guard pendingID == id else { return }
+        #if DEBUG
+        let start = sendTime
+        #endif
         record(event, reason: reason)
         keepOriginal()
         previewNotice = notice
+        #if DEBUG
+        fallbackSendTime = start
+        #endif
     }
 
     private func cancelRequest() {
         dismissConsent()
+        #if DEBUG
+        sendTime = nil
+        fallbackSendTime = nil
+        #endif
         pendingID = nil
         sendingOnline = false
         watchdog?.cancel()

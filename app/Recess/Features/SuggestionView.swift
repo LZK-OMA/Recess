@@ -4,6 +4,10 @@ struct SuggestionView: View {
     let model: RestViewModel
     @State private var correction = ""
     @FocusState private var editingCorrection: Bool
+    #if DEBUG
+    @Environment(\.scenePhase) private var phase
+    @State private var titleInView = false
+    #endif
 
     private var reason: String {
         if model.matchesHistory, let scene = model.conditions.scene {
@@ -73,6 +77,14 @@ struct SuggestionView: View {
             }
             Text(model.plan.title)
                 .font(RecessStyle.title).accessibilityAddTraits(.isHeader)
+                #if DEBUG
+                .onScrollVisibilityChange(threshold: 0.5) { titleInView = $0 }
+                .onDisappear { titleInView = false }
+                .onChange(of: titleInView && phase == .active && model.consentSheetClosed,
+                          initial: true) { _, visible in
+                    if visible { model.localPlanBecameVisible() }
+                }
+                #endif
             if !model.matchesHistory, let quote = model.reasonQuote {
                 Text("你提到「\(quote)」").foregroundStyle(RecessStyle.muted)
             }

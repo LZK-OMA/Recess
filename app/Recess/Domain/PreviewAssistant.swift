@@ -200,6 +200,10 @@ extension PreviewAssistant {
                 guard !clause.mentions("回来", "打算", "准备", "接下来", "下一步")
                 else { throw SuggestionRejection.progressMismatch(.wrongRole) }
                 progress = nil
+            } else if clause.matches(#"^我?(已经?|刚刚?|上次)?看到了?(教材|课本)?\s*第\s*[0-9零一二三四五六七八九十百千]+\s*页$"#) {
+                // A stated reading position may fall outside the local parser's
+                // "看到第" pattern. Never accept just the later reading task.
+                throw SuggestionRejection.progressMismatch(card.progress == nil ? .missing : .wrongRole)
             } else if clause == next {
                 guard !clause.mentions("还没", "尚未") else { throw SuggestionRejection.actionMismatch(.wrongRole) }
                 next = nil

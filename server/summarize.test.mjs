@@ -64,11 +64,44 @@ test('nearest rank includes zero-length stages', () => {
   assert.match(output, /start→sent n=20 p50=9 p95=18/);
 });
 
+test('interval, actual socket reuse and header latency are measured independently', () => {
+  const output = summary(
+    line({ gap: 'first' }), line({ gap: 'short', connection: 'new' }),
+    line({ gap: 'medium', connection: 'reused', headersMs: 420 }),
+    line({ ...timeout, gap: 'medium' }), line({ ...timeout, gap: 'long' })
+  );
+  assert.match(output, /间隔 short .*连接复用 0\/1/);
+  assert.match(output, /间隔 medium .*连接复用 1\/2 .*超时 1\/2/);
+  assert.match(output, /间隔 long .*连接复用 0\/1 .*超时 1\/1/);
+  assert.match(output, /new sent→headers \(ms\) n=2 p50=500/);
+  assert.match(output, /reused sent→headers \(ms\) n=1 p50=400/);
+  assert.doesNotMatch(summary(line({})), /间隔 /);
+});
+
+test('App wait uses send as zero, with visible fallback separate from terminal and cancelled work', () => {
+  const report = summary(
+    '123.45 [Recess.timing] stage=send ms=0', '[Recess.timing] stage=analyze ms=2',
+    '[Recess.timing] stage=send ms=0', '[Recess.timing] stage=analyze ms=1',
+    '[Recess.ai] relayTimeout', '[Recess.timing] stage=terminal ms=2810',
+    '[Recess.timing] stage=localVisible ms=3021',
+    '[Recess.timing] stage=send ms=0', '[Recess.timing] stage=analyze ms=0',
+    '[Recess.ai] acceptedCard', '[Recess.timing] stage=terminal ms=700'
+  );
+  assert.match(report, /点击发送 3 次，无终态 1 次/);
+  assert.match(report, /send→terminal \(ms\) n=2 p50=700 p95=2810/);
+  assert.match(report, /send→localVisible \(ms\) n=1 p50=3021/);
+  assert.match(report, /超过 3 秒才可见.*1\/1/);
+  const bad = run('[Recess.timing] stage=localVisible ms=3');
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout, '');
+});
+
 test('empty, malformed or inconsistent input never yields a partial report or echoes data', () => {
   for (const invalid of [
     '[relay.timing] private-content', line({ outcome: 'private-content' }), line({ connection: 'private-content' }),
     line({ last: 'sent' }), line({ headersMs: -1 }), line({ headersMs: null }), line({ sentMs: 521 }),
-    line({ totalMs: 523 }), line({ timeoutMs: 'private-content' }), line({ reasonDropped: null })
+    line({ totalMs: 523 }), line({ timeoutMs: 'private-content' }), line({ reasonDropped: null }),
+    line({ gap: 'private-content' })
   ]) {
     const result = run(line({}) + '\n' + invalid);
     assert.equal(result.status, 1);

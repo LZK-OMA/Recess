@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
-import { instruction, replyIssue, validInput } from './contract.mjs';
-import { providerFor, ProviderError, readJSON, requestUpstream, statusError, TooLarge, validateKey } from './provider.mjs';
+import { instructionFor, replyIssue, validInput } from './contract.mjs';
+import { idleLimitMs, providerFor, ProviderError, readJSON, requestUpstream, statusError, TooLarge, validateKey } from './provider.mjs';
 
 const requestLimit = 8192;
 const responseLimit = 65536;
@@ -35,7 +35,7 @@ async function complete(input, provider, apiKey, fetchImpl, signal, mark) {
       stream: false,
       max_tokens: 512,
       messages: [
-        { role: 'system', content: instruction },
+        { role: 'system', content: instructionFor(input) },
         { role: 'user', content: JSON.stringify(input) }
       ]
     })
@@ -77,19 +77,24 @@ async function complete(input, provider, apiKey, fetchImpl, signal, mark) {
 }
 
 export function createCompletion({ apiKey, providerName = 'tongji', fetchImpl = requestUpstream,
-                                   timeoutMs = 2800, onFailure = () => {}, onTiming = () => {} }) {
+                                   timeoutMs: defaultTimeoutMs = 2800, onFailure = () => {}, onTiming = () => {} }) {
   const provider = providerFor(providerName);
   validateKey(provider, apiKey);
-  return async (input, client) => {
+  let previousEnd;
+  let active = 0;
+  // Only the terminal probe supplies a different window. HTTP input cannot set it.
+  return async (input, client, timeoutMs = defaultTimeoutMs) => {
     if (!validInput(input) || Buffer.byteLength(JSON.stringify(input)) > requestLimit) {
       return { status: 400, body: { error: 'invalid_request' } };
     }
     if (client.aborted) return;
     const start = performance.now();
+    const gap = active ? 'overlap' : intervalGroup(start, previousEnd);
+    active++;
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([client, deadline]);
     const timing = {
-      outcome: 'failed', timeoutMs, connection: 'unknown', last: 'start',
+      outcome: 'failed', timeoutMs, connection: 'unknown', gap, last: 'start',
       sentMs: null, headersMs: null, bodyMs: null, checkedMs: null, reasonDropped: false
     };
     function mark(stage, reused) {
@@ -127,9 +132,20 @@ export function createCompletion({ apiKey, providerName = 'tongji', fetchImpl = 
       return { status: 502, body: { error: 'upstream_failed' } };
     } finally {
       signal.removeEventListener('abort', abort);
-      onTiming({ ...timing, totalMs: Math.round(performance.now() - start) });
+      active--;
+      previousEnd = performance.now();
+      onTiming({ ...timing, totalMs: Math.round(previousEnd - start) });
     }
   };
+}
+
+// Elapsed between serial calls, not the age of a specific socket. Do not log
+// wall times, exact idle durations, socket IDs or any identifying information.
+export function intervalGroup(start, previousEnd) {
+  if (previousEnd === undefined) return 'first';
+  const interval = start - previousEnd;
+  if (interval <= 25_000) return 'short';
+  return interval <= idleLimitMs ? 'medium' : 'long';
 }
 
 export function createRelay(options) {
