@@ -79,11 +79,11 @@ final class RestViewModelTests: XCTestCase {
             XCTAssertEqual(model.plan, .quiet)
             model.chooseMinutes(3)
             order.forEach(model.toggleFeeling)
-            XCTAssertEqual(model.plan, .view)
+            XCTAssertEqual(model.routine.steps.map(\.plan), [.ease, .view])
             XCTAssertNil(model.conditions.contextNeed)
             XCTAssertFalse(model.draft.wantsGuide || model.draft.canLeave)
             model.suggest()
-            XCTAssertEqual(model.plan, .view)
+            XCTAssertEqual(model.routine.steps.map(\.seconds), [60, 120])
             model.excludeDistantView()
             XCTAssertEqual(model.plan, .ease)
             model.changeConditions()
@@ -98,6 +98,34 @@ final class RestViewModelTests: XCTestCase {
             model.finishEarly()
             model.leave()
         }
+    }
+
+    func testLongShortcutsPreserveNoteAndFeelingsWithoutReusingAPlanOrConsent() throws {
+        let model = RestViewModel(store: store, now: { self.now },
+                                  assistant: UnexpectedAssistant(), cloud: UnexpectedAssistant())
+        model.toggleFeeling(.eyes)
+        model.toggleFeeling(.stiff)
+        XCTAssertEqual(model.routine, .shouldersAndEyes)
+        model.editNote("回来核对第二列")
+        model.requestDeepSeek()
+        let oldConsent = try XCTUnwrap(model.consent)
+        for minutes in [10, 15] {
+            model.chooseMinutes(minutes)
+            XCTAssertNil(model.consent)
+            model.sendOnce(oldConsent.id)
+            XCTAssertFalse(model.preparing)
+            XCTAssertEqual(model.page, .home)
+            XCTAssertEqual(model.draft.note, "回来核对第二列")
+            XCTAssertEqual(model.routine, .single(.quiet, minutes: minutes))
+            XCTAssertFalse(model.canSwap)
+        }
+        model.setPersonalNote(true)
+        model.chooseMinutes(3)
+        XCTAssertEqual(model.routine.steps.map(\.plan), [.ease, .view])
+        model.chooseMinutes(5)
+        XCTAssertEqual(model.routine, .shouldersAndEyes)
+        XCTAssertEqual(model.draft.note, "回来核对第二列")
+        XCTAssertFalse(model.draft.usesDefaultDuration)
     }
 
     func testQuietWinsConflictsAndOfflineTextCannotEnableMovementOrAudio() {
@@ -156,16 +184,16 @@ final class RestViewModelTests: XCTestCase {
 
     func testCustomMinuteBreaksRetainNoteCardAndExtensionAcrossLaunches() {
         let card = ReturnCard(progress: "第 42 页", nextAction: "看图 3")
-        for minutes in [2, 10, 30] {
+        for minutes in [2, 10, 15, 30] {
             for timer in [false, true] {
                 let model = RestViewModel(store: store, now: { self.now },
                                           assistant: UnexpectedAssistant(), cloud: UnexpectedAssistant())
                 model.chooseMinutes(minutes)
                 model.editNote("  第 42 页图 3  ")
                 model.requestDeepSeek()
-                XCTAssertNil(model.consent)
-                model.previewMode = .local
-                model.suggest()
+                XCTAssertEqual(model.consent?.request.draft.minutes, minutes)
+                model.dismissConsent()
+                model.suggest(simulate: false)
                 XCTAssertFalse(model.preparing)
                 model.editCard(card)
                 model.changeConditions()

@@ -34,7 +34,7 @@ struct NoteCard: View {
                 if showingOriginal {
                     message(text, secondary: true)
                     HStack {
-                        Button("编辑原话") { editing = .original }
+                        Button("编辑原话") { openEditor(.original) }
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("note.edit")
                         if preview {
@@ -45,11 +45,12 @@ struct NoteCard: View {
                 }
             } else if !noStudyTask || showingOriginal {
                 message(text, secondary: noStudyTask)
-                Button("手动整理返回卡") { editing = .card }
+                Button("手动整理返回卡") { openEditor(.card) }
                     .font(.subheadline.weight(.semibold))
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("card.edit")
             }
+            if typeSize.isAccessibilitySize { noteActions }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
@@ -73,6 +74,13 @@ struct NoteCard: View {
         }
     }
 
+    // A late reply must not change the note or its controls underneath
+    // the editor or the deletion prompt.
+    private func openEditor(_ target: NoteEditTarget) {
+        if model.preparing { model.keepOriginal() }
+        editing = target
+    }
+
     private var header: some View {
         let layout = typeSize >= .xxLarge
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -92,29 +100,43 @@ struct NoteCard: View {
                 .accessibilityAddTraits(.isHeader)
             }
             if typeSize < .xxLarge { Spacer(minLength: 0) }
-            HStack(spacing: 0) {
-                Button { editing = hasSummary ? .card : .original } label: {
-                    Image(systemName: "pencil")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(hasSummary ? "编辑返回卡" : "编辑留言")
-                .accessibilityIdentifier(hasSummary ? "card.edit" : "note.edit")
-                if !preview || !hasSummary { deleteButton }
-            }
-            .font(.title2.weight(.medium))
-            .padding(.trailing, -10)
+            if !typeSize.isAccessibilitySize { noteActions }
         }
         .foregroundStyle(RecessStyle.green)
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    private var noteActions: some View {
+        let large = typeSize.isAccessibilitySize
+        return HStack(spacing: large ? 20 : 0) {
+            Button { openEditor(hasSummary ? .card : .original) } label: {
+                actionLabel("编辑", symbol: "pencil")
+            }
+            .accessibilityLabel(hasSummary ? "编辑返回卡" : "编辑留言")
+            .accessibilityIdentifier(hasSummary ? "card.edit" : "note.edit")
+            if !preview || !hasSummary { deleteButton }
+        }
+        .padding(.trailing, large ? 0 : -10)
+    }
+
+    private func actionLabel(_ title: String, symbol: String) -> some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                Text(title).font(.body.weight(.medium))
+            } else {
+                Image(systemName: symbol).font(.title3.weight(.medium))
+            }
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
     private var deleteButton: some View {
-        Button { deleting = true } label: {
-            Image(systemName: "trash")
-                .font(.title3)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+        Button {
+            if model.preparing { model.keepOriginal() }
+            deleting = true
+        } label: {
+            actionLabel("删除", symbol: "trash")
         }
         .accessibilityLabel("删除留言")
         .accessibilityIdentifier("note.delete")
@@ -252,6 +274,7 @@ private struct NoteEditor: View {
                     TextEditor(text: $value)
                         .focused($focused, equals: .original)
                         .accessibilityLabel("留言内容")
+                        .accessibilityIdentifier("note.editor")
                         .padding()
                         .onAppear { focused = .original }
                 }

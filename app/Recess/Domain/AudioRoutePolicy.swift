@@ -21,18 +21,27 @@ struct AudioRoutePolicy {
 
     init() {}
 
-    mutating func request(_ outputs: [Output]) {
-        invalidate()
-        guard outputs.count == 1, let output = outputs.first else { return }
+    // Showing the available sounds must never grant a playback request.
+    static func canRequest(_ outputs: [Output]) -> Bool {
+        guard outputs.count == 1, let output = outputs.first else { return false }
         switch output.kind {
         case .wired:
-            approved = output
+            return true
         case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
-            guard !output.uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !output.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            pending = Confirmation(output: output)
+            return !output.uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !output.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .other:
-            break
+            return false
+        }
+    }
+
+    mutating func request(_ outputs: [Output]) {
+        invalidate()
+        guard Self.canRequest(outputs), let output = outputs.first else { return }
+        if output.kind == .wired {
+            approved = output
+        } else {
+            pending = Confirmation(output: output)
         }
     }
 

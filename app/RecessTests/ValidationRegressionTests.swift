@@ -108,6 +108,39 @@ final class ValidationRegressionTests: XCTestCase {
         ], request: request, reply: reply)
     }
 
+    func testFutureStudyActionRetainsItsIntentAndDoesNotAddEyeRest() throws {
+        let action = "我打算查眼睛酸的原因"
+        let request = AssistanceRequest(draft: RestDraft(minutes: 5, note: "坐久了，\(action)。"))
+        let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: action))
+        let checked = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(checked.conditions.combination, .shoulders)
+        XCTAssertEqual(checked.card, reply.card)
+        assertRejectedCards([
+            (ReturnCard(), .emptyCard),
+            (ReturnCard(progress: action), .actionMismatch(.wrongRole)),
+            (ReturnCard(nextAction: "查眼睛酸的原因"), .actionMismatch(.partialClause)),
+            (ReturnCard(nextAction: "我打算查眼睛酸"), .actionMismatch(.partialClause))
+        ], request: request, reply: reply)
+    }
+
+    func testComputerSupervisionCorrectionRejectsUnchangedWalkingPermission() throws {
+        let draft = RestDraft(minutes: 5, need: .stiff, canLeave: true, wantsWalk: true, note: sampleC)
+        let request = AssistanceRequest(draft: draft, correction: "电脑需要照看。")
+        let card = ReturnCard(nextAction: "接着看教材第 42 页图 3 下面那段")
+        var reply = AssistanceReply(plans: [.walk, .quiet], card: card, movement: .stay)
+        let checked = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertFalse(checked.conditions.canLeave)
+        XCTAssertTrue(checked.conditions.watchingComputer)
+        XCTAssertFalse(checked.conditions.offers.contains(.walk))
+        XCTAssertEqual(checked.conditions.combination, .shoulders)
+        for movement: MovementIntent? in [.walk, nil] {
+            reply.movement = movement
+            XCTAssertThrowsError(try CheckedSuggestion(validating: request, reply: reply, online: true)) {
+                XCTAssertEqual($0 as? SuggestionRejection, .movementMismatch)
+            }
+        }
+    }
+
     func testSampleETrailingSeparatorsPreserveBothFieldsAndRestriction() throws {
         let card = ReturnCard(progress: "接口有 10 条，", nextAction: "看看筛完剩几条。")
         let reply = AssistanceReply(plans: [.quiet, .view], card: card, need: .tired, movement: .stay)

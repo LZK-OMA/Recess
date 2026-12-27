@@ -18,6 +18,7 @@ const reply = {
 const completion = (value, reason = 'stop') => Response.json({
   choices: [{ finish_reason: reason, message: { content: JSON.stringify(value) } }]
 });
+const step = (plan, minutes) => ({ plan, minutes });
 
 // Only a real loopback connection is exercised. Every upstream is injected.
 async function setup(t, fetchImpl, { providerName, timeoutMs, onFailure, onTiming } = {}) {
@@ -71,6 +72,7 @@ for (const [providerName, endpoint, model] of [
       const body = JSON.parse(call.body);
       assert.equal(body.model, model);
       assert.equal(body.stream, false);
+      assert.equal(body.max_tokens, 640);
       assert.ok(!call.body.includes('fixture-only'));
       if (providerName === 'deepseek') {
         assert.deepEqual(body.thinking, { type: 'disabled' });
@@ -122,6 +124,123 @@ test('a correction can supply the reason but cannot substitute a learning task',
   assert.equal((await post(url, data)).status, 502);
 });
 
+test('all 30 integer durations reach the provider once and retain eight-field compatibility', async t => {
+  const sent = [];
+  const url = await setup(t, async (_, { body }) => {
+    sent.push(JSON.parse(JSON.parse(body).messages[1].content));
+    return completion(reply);
+  });
+  for (let minutes = 1; minutes <= 30; minutes++) {
+    const request = { ...input, minutes };
+    const response = await post(url, request);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), reply);
+    assert.deepEqual(sent.at(-1), request);
+  }
+  assert.equal(sent.length, 30);
+  for (const minutes of [-1, 0, 31, 3.1, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN, '2', undefined]) {
+    assert.equal(validInput({ ...input, minutes }), false);
+  }
+});
+
+test('single steps obey the actual duration limits of each activity', () => {
+  const supported = {
+    quiet: Array.from({ length: 30 }, (_, i) => i + 1),
+    ease: [1, 2, 3], view: [1, 2, 3, 4, 5], walk: [3, 4, 5], guide: [3, 5]
+  };
+  for (const [plan, allowed] of Object.entries(supported)) {
+    for (let minutes = 1; minutes <= 30; minutes++) {
+      const candidate = { ...reply, plans: [plan], schedule: [step(plan, minutes)] };
+      assert.equal(validReply(candidate, { ...input, minutes }), allowed.includes(minutes), plan + minutes);
+    }
+  }
+});
+
+test('only approved ordered combinations fit the selected time, independent of other candidates', () => {
+  const ease = minutes => step('ease', minutes);
+  const view = minutes => step('view', minutes);
+  const quiet = minutes => step('quiet', minutes);
+  const walk = minutes => step('walk', minutes);
+  const accepted = [
+    [ease(1), view(1)], [ease(1), view(2)], [ease(2), view(1)],
+    [ease(2), quiet(28)], [view(3), quiet(12)], [ease(2), view(3), quiet(5)],
+    [walk(3), quiet(1)], [walk(5), quiet(25)]
+  ];
+  const rejected = [
+    [ease(0), quiet(3)], [ease(1.5), view(1.5)], [walk(3), quiet(0)],
+    [ease(2), view(2)], [ease(3), quiet(1)], [view(4), quiet(1)], [walk(2), quiet(1)],
+    [walk(6), quiet(1)], [step('guide', 3), quiet(2)], [quiet(1), view(1)],
+    [view(2), ease(1)], [ease(1), ease(1)], [ease(1), walk(3)], [walk(3), view(2)],
+    [ease(1), quiet(1), view(1)], [view(1), ease(1), quiet(1)], [ease(1), view(1), quiet(1), quiet(1)]
+  ];
+  for (const schedule of [...accepted, ...rejected]) {
+    const minutes = schedule.reduce((sum, segment) => sum + segment.minutes, 0);
+    const candidate = { ...reply, plans: [schedule[0].plan], schedule };
+    assert.equal(validReply(candidate, { ...input, minutes }), accepted.includes(schedule), JSON.stringify(schedule));
+  }
+  assert.equal(replyIssue({ ...reply, schedule: [view(3)] }, input), 'schedule');
+  assert.equal(replyIssue({ ...reply, schedule: [quiet(2)] }, input), 'schedule');
+});
+
+test('only an explicit correction changes the scheduled total, never a conflicting original duration', async t => {
+  const original = { ...input, minutes: 15, note: '只休息两分钟。' + input.note };
+  const corrected = { ...original, correction: '只剩两分钟，不能离座了。' };
+  const long = { ...reply, minutes: 2, schedule: [step('quiet', 15)] };
+  const short = { ...reply, minutes: 2, movement: 'stay', schedule: [step('quiet', 2)] };
+  let result;
+  const url = await setup(t, async () => completion(result));
+  for (const [request, output] of [[original, long], [corrected, short],
+    [{ ...original, correction: '不能离座了。' }, { ...long, movement: 'stay', minutes: null }]]) {
+    result = output;
+    assert.deepEqual(await (await post(url, request)).json(), output);
+  }
+  assert.equal(replyIssue(short, original), 'schedule');
+  assert.equal(replyIssue(long, corrected), 'schedule');
+  for (const minutes of [0, 31]) {
+    assert.equal(replyIssue({ ...short, minutes }, corrected), 'schedule');
+  }
+});
+
+test('an invalid schedule cannot be dropped, repaired, retried or disclosed', async t => {
+  const sensitive = 'provider-private ' + input.note;
+  const valid = step('quiet', 3);
+  const malformed = [
+    null, false, {}, 'quiet', [], [null], ['quiet'], [{}], [{ plan: 'quiet' }], [{ minutes: 3 }],
+    [step('timer', 3)], [step(sensitive, 3)], [{ ...valid, [sensitive]: true }],
+    ...[0, -1, 1.5, true, '3', null, Number.MAX_SAFE_INTEGER + 1].map(n => [step('quiet', n)])
+  ];
+  const failures = [], timings = [];
+  let candidate, calls = 0;
+  const url = await setup(t, async () => {
+    calls++;
+    return completion(candidate);
+  }, { onFailure: message => failures.push(message), onTiming: event => timings.push(event) });
+  for (const schedule of malformed) {
+    candidate = { ...reply, schedule, reasonQuote: sensitive };
+    const response = await post(url);
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: 'upstream_failed' });
+    const entry = timings.at(-1);
+    assert.equal(entry.issue, 'schedule');
+    assert.equal(entry.timeoutMs, 2800);
+    assert.equal(entry.reasonDropped, false);
+    assert.ok(isRelayRejection(entry.issue, entry.detail));
+  }
+  assert.equal(calls, malformed.length);
+  assert.equal(failures.length, calls);
+  assert.doesNotMatch(JSON.stringify([failures, timings]), /provider-private|fixture-only|插图/);
+  candidate = { ...reply, schedule: [valid] };
+  assert.equal(replyIssue({ ...candidate, extra: true }, input), 'schema');
+  for (const key of Object.keys(reply)) {
+    const missing = { ...candidate };
+    delete missing[key];
+    assert.equal(replyIssue(missing, input), 'schema', key);
+  }
+  candidate.reasonQuote = sensitive;
+  assert.deepEqual(await (await post(url)).json(), { ...candidate, reasonQuote: null });
+  assert.equal(timings.at(-1).reasonDropped, true);
+});
+
 test('an unsupported E citation is removed without repairing any other field', async t => {
   const data = { ...input, movement: 'unspecified', sound: 'unspecified', scene: 'library',
     note: '脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。' };
@@ -154,12 +273,14 @@ test('an unsupported E citation is removed without repairing any other field', a
   assert.doesNotMatch(JSON.stringify(events), /虚构|离座|接口|fixture-only|tired|library/);
 });
 
-test('prompt demonstrates the eight fields with evidence independent of selected options', () => {
+test('prompt separates extracted conditions from the scheduled minutes', () => {
   const example = JSON.parse(instruction.match(/^输入示例 (.+)$/mu)[1]);
   const output = JSON.parse(instruction.match(/^输出示例 (.+)$/mu)[1]);
   assert.equal(validInput(example), true);
   assert.equal(validReply(output, example), true);
   assert.equal(output.minutes, null);
+  assert.deepEqual(output.schedule, [{ plan: 'quiet', minutes: example.minutes }]);
+  assert.match(instruction, /仅 correction 明改时用新值/u);
   assert.ok(output.progress.includes('还没'));
   assert.match(output.nextAction, /^稍后/u);
   assert.match(instruction, /保留“稍后”[^。]*“我打算”/u);
@@ -235,7 +356,35 @@ test('counts, restrictions and negated progress are independent of the chosen br
   assert.deepEqual(b.plans, ['quiet']);
 });
 
-test('each prompt has one fixed eight-field example and never interpolates the user note', () => {
+test('a seat restriction still permits the shoulder and eye example, an activity veto does not', () => {
+  const example = note => JSON.parse(instructionFor({ note }).match(/^输出示例 (.+)$/mu)[1]);
+  const note = '坐久了，眼睛有点酸，不能离座。';
+  assert.deepEqual(example(note).schedule.map(step => step.plan), ['ease', 'view', 'quiet']);
+  for (const veto of ['不能活动', '不愿舒展', '不想动', '看不到远处', '只想安静']) {
+    assert.deepEqual(example(note + veto).plans, ['quiet']);
+  }
+  assert.deepEqual(example('回来查一下久坐和眼睛酸的关系。').plans, ['quiet']);
+});
+
+test('production examples respect long eye breaks and preserve prior stiffness on a seat-only correction', () => {
+  const example = input => {
+    const [, original, result] = instructionFor(input).match(/^输入示例 (.+)\n输出示例 (.+)$/mu);
+    const output = JSON.parse(result);
+    assert.ok(validReply(output, JSON.parse(original)));
+    return output;
+  };
+  const eyes = { note: '眼睛有点累，不想动，别出声。回来继续看第 17 页。', minutes: 30 };
+  assert.deepEqual(example(eyes).schedule.map(s => s.plan), ['view', 'quiet']);
+  const seated = { note: '坐久了，能出去走走。回来接着看第 3 页。', need: 'stiff', correction: '不能离座了' };
+  for (const minutes of [3, 4, 5]) {
+    assert.deepEqual(example({ note: seated.note, minutes }).schedule, [{ plan: 'walk', minutes }]);
+  }
+  assert.equal(example(seated).plans[0], 'ease');
+  assert.equal(example({ ...seated, correction: '不能离座，也不想活动' }).plans[0], 'quiet');
+  assert.equal(example({ ...seated, need: 'tired' }).plans[0], 'quiet');
+});
+
+test('each production prompt has one fixed nine-field example and never interpolates the user note', () => {
   const prompts = new Set();
   for (const data of [
     { note: 'private-note' }, { note: '有 10 条，private-note' },
@@ -243,7 +392,8 @@ test('each prompt has one fixed eight-field example and never interpolates the u
     { note: '想听引导。private-note' }, { note: '刚看到了第 12 页，回来读第 23 页。private-note' },
     { note: '我打算查看共 6 页的附录。private-note' },
     { note: '回来读第 23 页。private-note' },
-    { note: '休息完再看图 5，private-note', correction: 'private-update' }
+    { note: '休息完再看图 5，private-note', correction: 'private-update' },
+    { note: '眼睛酸，肩膀也有点僵。可电脑没人看。private-note' }
   ]) {
     const prompt = instructionFor(data);
     prompts.add(prompt);
@@ -253,6 +403,14 @@ test('each prompt has one fixed eight-field example and never interpolates the u
     const example = JSON.parse(pairs[0][1]);
     const output = JSON.parse(pairs[0][2]);
     assert.ok(validInput(example) && validReply(output, example));
+    assert.equal(Object.keys(output).length, 9);
+    assert.equal(output.schedule[0].plan, output.plans[0]);
+    if (data.note.includes('肩膀')) {
+      assert.deepEqual(output.plans, ['ease', 'quiet']);
+      assert.deepEqual(output.schedule.map(step => step.plan), ['ease', 'view', 'quiet']);
+      assert.equal(example.minutes, 10);
+      assert.equal(output.minutes, null);
+    }
     if (data.note.includes('打算')) {
       assert.equal(output.progress, null);
       assert.match(output.nextAction, /^我打算.+页.+/);
@@ -263,7 +421,11 @@ test('each prompt has one fixed eight-field example and never interpolates the u
       assert.match(output.nextAction, /^接着读第 18 页/);
     }
   }
-  assert.equal(prompts.size, 9);
+  assert.equal(prompts.size, 10);
+  for (const note of ['坐久了，回来核对眼睛酸的原因。', '眼睛酸，肩膀并没有发僵。']) {
+    const output = JSON.parse(instructionFor({ note }).match(/^输出示例 (.+)$/mu)[1]);
+    assert.deepEqual(output.plans, ['quiet']);
+  }
 });
 
 test('future reading locations remain one action before and after a correction', async t => {
@@ -358,8 +520,9 @@ test('rejects unexpected fields, unsupported conditions and malformed input befo
   let calls = 0;
   const url = await setup(t, async () => { calls++; });
   for (const invalid of [
-    { history: [] }, { expected: {} }, { note: ' \n' }, { note: '\ud800' }, { minutes: 2 },
-    { variant: 'R6' }, { probe: {} }, { timeoutMs: 8000 },
+    { history: [] }, { expected: {} }, { note: ' \n' }, { note: '\ud800' }, { schedule: [] },
+    { minutes: 0 }, { minutes: 31 }, { minutes: 1.5 }, { minutes: null }, { minutes: true },
+    { variant: 'R6' }, { variant: 'R7' }, { probe: {} }, { timeoutMs: 8000 },
     { providerName: 'deepseek' }, { baseURL: 'https://example.invalid' }, { apiKey: 'fixture-only' },
     { minutes: '3' }, { scene: null }, { need: '' }, { movement: 'leave' }, { sound: true },
     { correction: ' ' }, { correction: [] }

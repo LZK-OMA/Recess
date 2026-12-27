@@ -11,6 +11,30 @@ const sampleC = {
   need: 'stiff', movement: 'walk', wantsGuide: null, minutes: null, reasonQuote: null
 };
 
+function instantCase({ note, minutes, correction }) {
+  if (note === '脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。' &&
+      minutes === 3 && correction === undefined) return sampleA; // legacy, no schedule
+  if (note === '只想安静。回来核对目录。' && correction === undefined) {
+    return {
+      plans: ['quiet'], progress: null, nextAction: '核对目录', need: 'quiet',
+      movement: null, wantsGuide: false, minutes: null, reasonQuote: null,
+      schedule: [{ plan: 'quiet', minutes }]
+    };
+  }
+  if (note === '坐久了，眼睛酸，想原地舒展。刚写好摘要，回来核对目录。' && minutes === 10 &&
+      (correction === undefined || correction === '只剩两分钟，不能离座。')) {
+    return {
+      plans: ['ease', 'quiet'], progress: '刚写好摘要', nextAction: '核对目录',
+      need: correction ? null : 'stiff', movement: 'stay', wantsGuide: null,
+      minutes: correction ? 2 : null, reasonQuote: null,
+      schedule: correction
+        ? [{ plan: 'ease', minutes: 1 }, { plan: 'view', minutes: 1 }]
+        : [{ plan: 'ease', minutes: 1 }, { plan: 'view', minutes: 2 }, { plan: 'quiet', minutes: 7 }]
+    };
+  }
+  throw new Error('Unknown fixture input');
+}
+
 // Select by the exact fictional input, never by request order. Restarting a
 // test or cancelling an earlier request cannot change the next case.
 function delayedCase({ note, minutes, correction }) {
@@ -31,9 +55,8 @@ function delayedCase({ note, minutes, correction }) {
 const delays = process.argv[2] === '--delays';
 if (process.argv.length !== (delays ? 3 : 2)) throw new Error('Usage: node server/fixture.mjs [--delays]');
 const fetchImpl = async (_, { body, signal }) => {
-  const [ms, reply] = delays
-    ? delayedCase(JSON.parse(JSON.parse(body).messages[1].content))
-    : [0, sampleA];
+  const input = JSON.parse(JSON.parse(body).messages[1].content);
+  const [ms, reply] = delays ? delayedCase(input) : [0, instantCase(input)];
   if (delays) console.log(`[fixture] delayMs=${ms}`);
   // Constructing Node's first Response lazily loads the Fetch implementation.
   // Prepare it during the simulated wait. Always wait the full configured delay
@@ -54,6 +77,6 @@ const server = createRelay({
   } : undefined
 });
 server.listen(18787, '127.0.0.1', () => {
-  const mode = delays ? 'A/C 延迟测试' : '样本 A';
+  const mode = delays ? 'A/C 延迟测试' : '样本 A 与 1～30 分钟分段测试';
   console.log(`测试服务已监听 http://127.0.0.1:18787/v1/rest，${mode}，不访问 DeepSeek。`);
 });

@@ -23,9 +23,19 @@ else
     tests+=(
         -only-testing:RecessUITests/RecessUITests
         -only-testing:RecessTests/RoutineTests
+        -only-testing:RecessTests/FeedbackHistoryTests
+        -only-testing:RecessTests/VoiceInputTests
+        -only-testing:RecessTests/AudioRoutePolicyTests
+        -only-testing:RecessTests/DeepSeekFlowTests/testPartialAIChoiceKeepsBothVerifiedNeedsWithoutLosingCardOrOverridingVeto
         -only-testing:RecessTests/DeepSeekFlowTests/testDefaultCanBePrefilledButExplicitFiveAndCancellationAreRespected
         -only-testing:RecessTests/DeepSeekFlowTests/testTwoMinuteCorrectionCanStartLocallyWithoutSendingIt
         -only-testing:RecessTests/DeepSeekFlowTests/testUnmappedFeelingsStayLocalOnInitialAndCorrectedRequests
+        -only-testing:RecessTests/DeepSeekFlowTests/testAllDurationsUseOneConsentAndExactTimeIncludingShortenedCorrections
+        -only-testing:RecessTests/DeepSeekFlowTests/testVerifiedAIAllocationSurvivesRestoreAndLocalEditsInvalidateIt
+        -only-testing:RecessTests/DeepSeekFlowTests/testInvalidScheduleOrFailureKeepsCorrectedMinutesAndManualCard
+        -only-testing:RecessTests/RelayTransportTests/testRelayExampleUsesVerifiedSplitAndPreservesStudyCard
+        -only-testing:RecessTests/RelayTransportTests/testWireScheduleUsesWholeMinutesAndCannotSmuggleFieldsOrLongActivities
+        -only-testing:RecessTests/SuggestionReviewTests/testSchedulesCannotBypassActivityRestrictionsOrAddUnsupportedEyeRest
     )
 fi
 

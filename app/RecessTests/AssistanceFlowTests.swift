@@ -123,6 +123,94 @@ final class AssistanceFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalReviewSeparatesNegatedSymptomsAndStudyTasks() async throws {
+        let model = RestViewModel(store: store)
+        model.previewMode = .local
+        model.editNote("眼睛酸，肩膀并没有发僵。")
+        model.suggest()
+        try await settle(model)
+        XCTAssertTrue(model.isPreview)
+        XCTAssertEqual(model.plan, .view)
+        XCTAssertNil(model.conditions.combination)
+        XCTAssertEqual(model.returnCard, ReturnCard())
+        model.changeConditions()
+        model.editNote("坐久了，我打算查眼睛酸的原因。")
+        model.suggest()
+        try await settle(model)
+        XCTAssertTrue(model.isPreview)
+        XCTAssertEqual(model.routine, .shoulders)
+        XCTAssertFalse(model.conditions.wantsEyeRest)
+        XCTAssertEqual(model.returnCard, ReturnCard(nextAction: "我打算查眼睛酸的原因"))
+    }
+
+    @MainActor
+    func testComputerSupervisionStopsAnExistingWalkOnlyAfterConfirmation() async throws {
+        for useCloudDouble in [false, true] {
+            let model = RestViewModel(store: store, cloud: PreviewAssistant())
+            model.editNote(sampleC)
+            if useCloudDouble {
+                model.requestDeepSeek()
+                model.sendOnce(try XCTUnwrap(model.consent?.id))
+            } else {
+                model.previewMode = .local
+                model.suggest()
+            }
+            try await settle(model)
+            XCTAssertEqual(model.plan, .walk)
+            model.correct("电脑需要照看。")
+            if useCloudDouble {
+                XCTAssertEqual(model.plan, .walk)
+                model.dismissConsent()
+                XCTAssertTrue(model.conditions.canLeave)
+                model.correct("电脑需要照看。")
+                model.sendOnce(try XCTUnwrap(model.consent?.id))
+            }
+            XCTAssertFalse(model.conditions.canLeave)
+            XCTAssertTrue(model.draft.movementChosen)
+            try await settle(model)
+            XCTAssertTrue(model.isPreview)
+            XCTAssertEqual(model.routine, .shoulders)
+            XCTAssertEqual(model.conditions.minutes, 5)
+            XCTAssertFalse(model.conditions.canLeave || model.conditions.wantsWalk)
+            XCTAssertFalse(model.conditions.offers.contains(.walk))
+            XCTAssertEqual(model.returnCard, ReturnCard(nextAction: "接着看教材第 42 页图 3 下面那段"))
+        }
+    }
+
+    @MainActor
+    func testDecliningOnlyActivityPreservesEyeRestAndManualCardOnRereview() async throws {
+        let model = RestViewModel(store: store)
+        model.previewMode = .local
+        model.editNote("盯着屏幕坐了两个小时，眼睛酸，肩膀也有点僵。想走走，可电脑没人看。在座位上活动一下也行。登录页面写好了，回来继续调试登录接口。")
+        model.suggest()
+        try await settle(model)
+        XCTAssertEqual(model.routine, .shouldersAndEyes)
+        XCTAssertEqual(model.returnCard, ReturnCard(progress: "登录页面写好了", nextAction: "继续调试登录接口"))
+        let edited = ReturnCard(nextAction: "先运行登录接口的测试")
+        model.editCard(edited)
+        model.correct("不想活动")
+        try await settle(model)
+        XCTAssertEqual(model.conditions.offers, [.view, .quiet])
+        XCTAssertEqual(model.plan, .view)
+        XCTAssertFalse(model.routine.hasStretch)
+        XCTAssertEqual(model.returnCard, edited)
+        model.changeConditions()
+        model.setPersonalNote(true)
+        model.setPersonalNote(false)
+        model.suggest()
+        try await settle(model)
+        XCTAssertTrue(model.isPreview)
+        XCTAssertEqual(model.plan, .view)
+        XCTAssertNil(model.conditions.combination)
+        XCTAssertFalse(model.conditions.canLeave)
+        XCTAssertEqual(model.returnCard, edited)
+        model.correct("现在想原地舒展。")
+        try await settle(model)
+        XCTAssertEqual(model.routine, .shouldersAndEyes)
+        XCTAssertEqual(model.returnCard, edited)
+    }
+
+    @MainActor
     func testImmediateActionsRespectCorrectionBeforeLocalAnalysisRuns() async throws {
         enum Action: CaseIterable { case skip, start, timer, change }
         for action in Action.allCases {
@@ -276,7 +364,7 @@ final class AssistanceFlowTests: XCTestCase {
         try await settle(model)
         XCTAssertEqual(model.plan, .walk)
         XCTAssertNotNil(model.previewNotice)
-        model.correct("只剩两分钟。")
+        model.correct("只剩三十一分钟。")
         try await settle(model)
         XCTAssertEqual(model.page, .home)
         XCTAssertNil(model.draft.minutes)

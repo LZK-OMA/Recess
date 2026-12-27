@@ -330,14 +330,15 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testShortNoteAndLocalOnlyMinutesNeverStartTransport() async throws {
+    func testPersonalNoteNeverStartsTransportEvenWhenDurationSupportsAssistance() async throws {
         let spy = RecordingCloud()
         let model = RestViewModel(store: store, assistant: spy, cloud: spy)
         for minutes in [5, 2, 10, 30] {
             if minutes != 5 { model.chooseMinutes(minutes) }
             let note = "第 42 页图 3"
+            model.setPersonalNote(true)
             model.editNote(note)
-            if minutes != 5 { model.requestDeepSeek() }
+            model.requestDeepSeek()
             XCTAssertNil(model.consent)
             model.start()
             XCTAssertEqual(model.session?.minutes, minutes)
@@ -415,8 +416,6 @@ final class DeepSeekFlowTests: XCTestCase {
             model.requestDeepSeek()
             XCTAssertNil(model.consent, note)
             XCTAssertNil(model.draft.minutes, note)
-            XCTAssertNil(model.pendingLocalMinutes, note)
-            model.startPendingLocal()
             model.start()
             model.start(timerOnly: true)
             XCTAssertNil(model.session, note)
@@ -435,13 +434,13 @@ final class DeepSeekFlowTests: XCTestCase {
         model.editCard(readingCard)
         model.correct("只剩两分钟，不能离座。")
         let consent = try XCTUnwrap(model.consent)
-        XCTAssertTrue(consent.requiresReselection)
-        XCTAssertThrowsError(try DeepSeekAssistant.makeRequest(consent.request))
+        XCTAssertFalse(consent.requiresReselection)
+        XCTAssertNoThrow(try DeepSeekAssistant.makeRequest(consent.request))
         model.stayLocal(consent.id)
-        XCTAssertEqual(model.pendingLocalMinutes, 2)
+        XCTAssertEqual(model.conditions.minutes, 2)
         XCTAssertFalse(model.draft.canLeave)
         XCTAssertTrue(model.draft.movementChosen)
-        model.startPendingLocal()
+        model.start()
         XCTAssertEqual(model.session?.minutes, 2)
         XCTAssertEqual(model.session?.plan, .quiet)
         model.finishEarly()
@@ -449,6 +448,141 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertEqual(model.returnCard, readingCard)
         let calls = await spy.calls
         XCTAssertEqual(calls.count, 1)
+    }
+
+    @MainActor
+    func testAllDurationsUseOneConsentAndExactTimeIncludingShortenedCorrections() async throws {
+        let spy = RecordingCloud()
+        let model = RestViewModel(store: store, cloud: spy)
+        let text = "眼睛酸，坐久了，电脑需要照看。回来核对表格。"
+        for minutes in 1...30 {
+            model.chooseMinutes(minutes)
+            model.editNote(text)
+            model.requestDeepSeek()
+            let first = try XCTUnwrap(model.consent)
+            XCTAssertEqual(first.request.draft.minutes, minutes)
+            model.sendOnce(first.id)
+            model.sendOnce(first.id)
+            try await settle(model)
+            XCTAssertTrue(model.usingDeepSeek)
+            XCTAssertTrue(model.routine.isValid(for: minutes))
+            XCTAssertFalse(model.conditions.canLeave || model.conditions.wantsGuide)
+            XCTAssertEqual(model.returnCard?.nextAction, "核对表格")
+            model.editCard(readingCard)
+            model.correct("只剩两分钟，不能离座。")
+            let cancelled = try XCTUnwrap(model.consent)
+            model.dismissConsent()
+            model.sendOnce(cancelled.id)
+            XCTAssertEqual(model.conditions.minutes, minutes)
+            model.correct("只剩两分钟，不能离座。")
+            let correction = try XCTUnwrap(model.consent)
+            XCTAssertFalse(correction.requiresReselection)
+            model.sendOnce(correction.id)
+            try await settle(model)
+            XCTAssertTrue(model.usingDeepSeek)
+            XCTAssertEqual(model.routine.steps.map(\.seconds), [60, 60])
+            XCTAssertFalse(model.conditions.canLeave)
+            completeRest(model, plan: .ease, minutes: 2, note: text, card: readingCard)
+        }
+        let calls = await spy.calls
+        XCTAssertEqual(calls.count, 60)
+        XCTAssertEqual(calls.filter { $0.correction == nil }.compactMap(\.draft.minutes), Array(1...30))
+    }
+
+    @MainActor
+    func testPartialAIChoiceKeepsBothVerifiedNeedsWithoutLosingCardOrOverridingVeto() async throws {
+        for (minutes, activity) in [(10, RestPlan.view), (15, .ease)] {
+            let partial = RestRoutine(steps: [
+                RestStep(plan: activity, seconds: 60), RestStep(plan: .quiet, seconds: (minutes - 1) * 60)
+            ])
+            let card = ReturnCard(nextAction: "核对表格")
+            let reply = AssistanceReply(plans: [activity], card: card, movement: .stay, schedule: partial)
+            let model = RestViewModel(store: store, cloud: FixedResult(reply: reply))
+            model.chooseMinutes(minutes)
+            model.editNote("坐久了，眼睛有点酸，不能离座。回来核对表格。")
+            try await submitDraft(model)
+            XCTAssertTrue(model.usingDeepSeek)
+            XCTAssertEqual(model.routine.steps.map(\.plan), [.ease, .view, .quiet])
+            XCTAssertEqual(model.routine.steps.map(\.seconds), [120, 180, (minutes - 5) * 60])
+            XCTAssertFalse(model.conditions.canLeave)
+            XCTAssertEqual(model.returnCard, card)
+            model.excludeDistantView()
+            XCTAssertFalse(model.routine.hasView)
+            XCTAssertTrue(model.routine.isValid(for: minutes))
+        }
+    }
+
+    @MainActor
+    func testUnsentEyeSelectionOutranksGenericQuietSchedule() async throws {
+        for minutes in [1, 15] {
+            let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: "核对表格"),
+                                        schedule: .single(.quiet, minutes: minutes))
+            let model = RestViewModel(store: store, cloud: FixedResult(reply: reply))
+            model.chooseMinutes(minutes)
+            model.toggleFeeling(.eyes)
+            if minutes == 1 { model.toggleFeeling(.stiff) }
+            model.editNote("回来核对表格。")
+            try await submitDraft(model)
+            XCTAssertTrue(model.usingDeepSeek)
+            XCTAssertEqual(model.plan, .view)
+            XCTAssertEqual(model.routine.steps.map(\.seconds), minutes == 1 ? [60] : [180, 720])
+            XCTAssertEqual(model.returnCard?.nextAction, "核对表格")
+        }
+    }
+
+    @MainActor
+    func testVerifiedAIAllocationSurvivesRestoreAndLocalEditsInvalidateIt() async throws {
+        let split = RestRoutine(steps: [
+            RestStep(plan: .ease, seconds: 60), RestStep(plan: .view, seconds: 120),
+            RestStep(plan: .quiet, seconds: 720)
+        ])
+        let reply = AssistanceReply(plans: [.ease, .quiet], card: ReturnCard(nextAction: "核对表格"),
+                                    need: .stiff, schedule: split)
+        let model = RestViewModel(store: store, cloud: FixedResult(reply: reply))
+        let text = "眼睛酸，坐久了。回来核对表格。"
+        for refine in [false, true] {
+            model.chooseMinutes(15)
+            model.editNote(text)
+            try await submitDraft(model)
+            XCTAssertEqual(model.routine, split)
+            model.editCard(readingCard)
+            if refine {
+                model.excludeDistantView()
+                XCTAssertFalse(model.routine.hasView)
+                XCTAssertEqual(model.routine.steps.map(\.seconds), [120, 780])
+            }
+            let expected = model.routine
+            model.start()
+            let reopened = RestViewModel(store: store)
+            XCTAssertEqual(reopened.session?.routine, expected)
+            XCTAssertEqual(reopened.returnCard, readingCard)
+            model.finishEarly()
+            model.leave()
+        }
+    }
+
+    @MainActor
+    func testInvalidScheduleOrFailureKeepsCorrectedMinutesAndManualCard() async throws {
+        let wrong = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: "接着看教材第 42 页图 3 下面那段"),
+                                    movement: .stay, minutes: 23, schedule: .single(.quiet, minutes: 5))
+        let failures: [Result<AssistanceReply, Error>] = [.success(wrong), .failure(URLError(.timedOut))]
+        for result in failures {
+            let spy = RecordingCloud(correction: result)
+            let model = RestViewModel(store: store, cloud: spy)
+            model.draft = sample
+            try await submitDraft(model)
+            model.editCard(readingCard)
+            model.correct("只剩二十三分钟，电脑需要照看。")
+            model.sendOnce(try XCTUnwrap(model.consent?.id))
+            try await settle(model)
+            XCTAssertFalse(model.isPreview)
+            XCTAssertFalse(model.draft.canLeave)
+            XCTAssertEqual(model.routine, .single(.quiet, minutes: 23))
+            XCTAssertNotNil(model.previewNotice)
+            completeRest(model, minutes: 23, note: sample.note, card: readingCard)
+            let calls = await spy.calls
+            XCTAssertEqual(calls.count, 2)
+        }
     }
 
     @MainActor
@@ -671,7 +805,7 @@ final class DeepSeekFlowTests: XCTestCase {
             model.correct("只剩三分钟")
             model.dismissConsent()
             XCTAssertEqual(model.conditions.minutes, 5)
-            model.correct(action == "unsupported" ? "只剩两分钟" : "只剩一分钟，也不能出去了。")
+            model.correct(action == "unsupported" ? "只剩三十一分钟" : "只剩一分钟，也不能出去了。")
             let id = try XCTUnwrap(model.consent?.id)
             if action == "local" { model.stayLocal(id) } else { model.sendOnce(id) }
             if action == "unsupported" {
@@ -693,21 +827,21 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testUnsupportedTwoMinutesStillRevokesWalkingAfterReselection() async throws {
-        try await checkReselection(sample, revoking: .walk, correction: "只剩两分钟，也不能出去了。",
+    func testInvalidDurationStillRevokesWalkingAfterReselection() async throws {
+        try await checkReselection(sample, revoking: .walk, correction: "只剩三十一分钟，也不能出去了。",
                                    offers: [.ease, .quiet, .view])
     }
 
     @MainActor
     func testRefusalOfActivitySurvivesDurationReselection() async throws {
-        try await checkReselection(sample, revoking: .walk, correction: "只剩两分钟，不想活动了。",
+        try await checkReselection(sample, revoking: .walk, correction: "只剩三十一分钟，不想活动了。",
                                    offers: [.quiet, .view])
     }
 
     @MainActor
-    func testUnsupportedTwoMinutesStillRevokesSoundAfterReselection() async throws {
+    func testInvalidDurationStillRevokesSoundAfterReselection() async throws {
         let draft = RestDraft(minutes: 5, scene: .dorm, note: "我戴着耳机，想听一段放松引导。刚写好报告标题。")
-        try await checkReselection(draft, revoking: .guide, correction: "只剩两分钟，别出声。",
+        try await checkReselection(draft, revoking: .guide, correction: "只剩三十一分钟，别出声。",
                                    offers: [.quiet, .view])
     }
 

@@ -11,7 +11,10 @@ struct RestSession: Codable, Equatable {
     let need: RestNeed?
     let feelings: Set<RestFeeling>
     let routine: RestRoutine
+    let allowsAmbientSound: Bool
     private var skips: [Int: Int] = [:]
+    // Older sessions didn't distinguish an early finish from a natural deadline.
+    private(set) var endedEarly: Bool? = false
     var note: String
     var card: ReturnCard?
     var feedback: Energy?
@@ -19,26 +22,23 @@ struct RestSession: Codable, Equatable {
     private(set) var extensionMinutes = 0
 
     var extended: Bool { extensionMinutes > 0 }
+    var skipped: Bool { !skips.isEmpty }
     /// 反馈仍归于最初的方案，延长段统一静休，不重播引导。
     var currentPlan: RestPlan { extended ? .quiet : plan }
 
     init?(draft: RestDraft, plan: RestPlan, now: Date, routine: RestRoutine? = nil) {
-        guard let minutes = draft.minutes, RestDraft.localMinutes.contains(minutes) else { return nil }
-        let selected = routine ?? .single(plan, minutes: minutes)
-        if selected.isCombination {
-            guard plan == .ease, selected == draft.combination else { return nil }
-        } else {
-            guard selected == .single(plan, minutes: minutes), plan.supports(minutes: minutes),
-                  plan == .timer || draft.offers.contains(plan) else { return nil }
-        }
+        guard let minutes = draft.minutes, RestDraft.localMinutes.contains(minutes),
+              plan == .timer || draft.offers.contains(plan) else { return nil }
+        let expected = draft.routine(for: plan)
+        let selected = routine ?? expected
+        guard selected.steps.first?.plan == plan, selected == expected,
+              selected.isValid(for: minutes) else { return nil }
 
         self.plan = plan
         self.routine = selected
-        var prompts = draft.feelings
-        if draft.wantsEyeRest { prompts.insert(.eyes) }
-        if draft.wantsStretch { prompts.insert(.stiff) }
-        if draft.quietRequested { prompts.insert(.quiet) }
-        self.feelings = prompts
+        self.feelings = draft.sessionFeelings
+        allowsAmbientSound = plan != .timer && plan != .guide && !draft.quietRequested
+            && !draft.soundChosen && !draft.unverifiedDescription && !draft.wantsGuide
         self.minutes = minutes
         scene = draft.scene
         need = draft.contextNeed
@@ -55,36 +55,48 @@ struct RestSession: Codable, Equatable {
         feedback = try box.decodeIfPresent(Energy.self, forKey: .feedback)
         endAt = try box.decode(Date.self, forKey: .endAt)
         extensionMinutes = try box.decode(Int.self, forKey: .extensionMinutes)
-        feelings = (try? box.decode(Set<RestFeeling>.self, forKey: .feelings)) ?? []
+        let savedFeelings = try? box.decode(Set<RestFeeling>.self, forKey: .feelings)
+        feelings = savedFeelings ?? []
+        let savedEarlyFinish = try? box.decode(Bool.self, forKey: .endedEarly)
+        endedEarly = savedEarlyFinish
         let stored = try? box.decode(RestPlan.self, forKey: .plan)
         let savedNeed = try box.decodeIfPresent(RestNeed.self, forKey: .need)
-        if let stored, !(stored == .ease && minutes == 5), !box.contains(.routine) || !stored.supports(minutes: minutes) {
-            // Old single-plan snapshots have no schedule or skip metadata.
-            // Keep rejecting invalid single-plan durations via isValid.
+        let saved = try? box.decode(RestRoutine.self, forKey: .routine)
+        let legacy = !box.contains(.feelings) && !box.contains(.routine) && !box.contains(.skips)
+            && !box.contains(.endedEarly) && !box.contains(.allowsAmbientSound)
+        // A lone step shorter than the claimed time can be the surviving
+        // prefix of a damaged combination. Never stretch it to fill the gap.
+        let overrun = RestDraft.localMinutes.contains(minutes) && saved?.steps.count == 1
+            && (saved?.steps.first?.seconds ?? 0) > minutes * 60
+        if let stored, legacy || (overrun && saved?.steps.first?.plan == stored && !stored.supports(minutes: minutes)) {
             plan = stored
             routine = .single(stored, minutes: minutes)
             need = savedNeed
-        } else if let stored, let saved = try? box.decode(RestRoutine.self, forKey: .routine),
+            allowsAmbientSound = false
+        } else if let stored, let saved, saved.steps.first?.plan == stored, saved.isValid(for: minutes),
                   let changes = try? box.decode([Int: Int].self, forKey: .skips),
-                  saved.accepts(skips: changes),
-                  (stored.supports(minutes: minutes) && saved == .single(stored, minutes: minutes)) ||
-                    (stored == .ease && minutes == 5 && (saved == .shoulders || saved == .shouldersAndEyes)) {
+                  saved.accepts(skips: changes) {
             plan = stored
             routine = saved
             skips = changes
-            need = savedNeed
+            // Missing feelings in a modern snapshot could hide a second need.
+            need = savedFeelings == nil ? nil : savedNeed
+            allowsAmbientSound = stored != .guide && stored != .timer && savedEarlyFinish != nil
+                && savedNeed != .quiet && savedFeelings?.contains(.quiet) == false
+                && (try? box.decode(Bool.self, forKey: .allowsAmbientSound)) == true
         } else {
             // Do not lose a valid note/deadline over a corrupt sequence or
             // train a preference for the recovery plan.
             plan = .quiet
             routine = .single(.quiet, minutes: minutes)
             need = nil
+            allowsAmbientSound = false
         }
     }
 
     /// 从磁盘解码时不会经过上面的初始化方法，恢复前需校验记录。
     var isValid: Bool {
-        (plan.supports(minutes: minutes) || (routine.isCombination && minutes == 5))
+        routine.steps.first?.plan == plan && routine.isValid(for: minutes) && routine.accepts(skips: skips)
             && extensionMinutes >= 0 && extensionMinutes < Int.max
             && endAt > .distantPast && endAt < .distantFuture
     }
@@ -114,7 +126,10 @@ struct RestSession: Codable, Equatable {
     }
 
     mutating func finishEarly(at now: Date) {
-        if now < endAt { endAt = now }
+        if now < endAt {
+            endedEarly = true
+            endAt = now
+        }
     }
 
     mutating func extend(at now: Date) {

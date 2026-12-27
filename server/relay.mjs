@@ -37,7 +37,9 @@ async function complete(input, provider, apiKey, fetchImpl, signal, mark, varian
       model: provider.model,
       ...options,
       stream: false,
-      max_tokens: 512,
+      // Leave room for three steps without changing the deadline or the
+      // output cap used by the historical eight-field probe controls.
+      max_tokens: variant === undefined ? 640 : 512,
       messages: [
         { role: 'system', content: instructionFor(input, variant) },
         { role: 'user', content: JSON.stringify(input) }

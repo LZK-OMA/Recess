@@ -73,8 +73,19 @@ final class RelayTransportTests: XCTestCase {
         XCTAssertEqual(body["sound"] as? String, "guide")
     }
 
+    func testEveryMinuteIsTransmittedWithoutSendingLocalSelectionOrHistory() throws {
+        for minutes in 1...30 {
+            var draft = RestDraft(minutes: minutes, note: note)
+            draft.setFeelings([.eyes, .stiff])
+            let request = AssistanceRequest(draft: draft)
+            let body = try payload(DeepSeekAssistant.makeRequest(request))
+            XCTAssertEqual(body["minutes"] as? Int, minutes)
+            XCTAssertEqual(Set(body.keys), ["minutes", "note", "movement", "sound"])
+        }
+    }
+
     func testRejectsUnsupportedTimeAndBlankTextBeforeTransmission() {
-        for minutes in [nil, 0, 2, 4, 6] as [Int?] {
+        for minutes in [nil, -1, 0, 31, Int.max] as [Int?] {
             let request = AssistanceRequest(draft: RestDraft(minutes: minutes, note: note))
             XCTAssertThrowsError(try DeepSeekAssistant.makeRequest(request))
         }
@@ -129,6 +140,45 @@ final class RelayTransportTests: XCTestCase {
                 return XCTFail("A relay timeout must be distinguishable from the client deadline")
             }
         }
+    }
+
+    func testRelayExampleUsesVerifiedSplitAndPreservesStudyCard() throws {
+        // Match the production shoulderAndEyes example in server/contract.mjs.
+        let draft = RestDraft(minutes: 10, note: "坐久了，眼睛酸，想原地舒展。刚写好摘要，回来核对目录。",
+                              movementChosen: true, soundChosen: true)
+        let json = """
+        {"plans":["ease","quiet"],"progress":"刚写好摘要","nextAction":"核对目录","need":"stiff",
+         "movement":"stay","wantsGuide":null,"minutes":null,"reasonQuote":"想原地舒展",
+         "schedule":[{"plan":"ease","minutes":1},{"plan":"view","minutes":2},{"plan":"quiet","minutes":7}]}
+        """
+        let reply = try DeepSeekAssistant.decode(Data(json.utf8), response: response())
+        let checked = try CheckedSuggestion(validating: AssistanceRequest(draft: draft), reply: reply, online: true)
+        XCTAssertEqual(checked.card, ReturnCard(progress: "刚写好摘要", nextAction: "核对目录"))
+        XCTAssertEqual(checked.first, .ease)
+        XCTAssertEqual(checked.conditions.routine(for: checked.first).steps.map(\.seconds), [60, 120, 420])
+    }
+
+    func testWireScheduleUsesWholeMinutesAndCannotSmuggleFieldsOrLongActivities() throws {
+        func decode(_ value: Any) throws -> AssistanceReply {
+            var object = fields
+            object["plans"] = ["ease", "quiet"]
+            object["minutes"] = NSNull()
+            object["schedule"] = value
+            return try DeepSeekAssistant.decode(JSONSerialization.data(withJSONObject: object), response: response())
+        }
+        let stretch: [String: Any] = ["plan": "ease", "minutes": 2]
+        let view: [String: Any] = ["plan": "view", "minutes": 3]
+        let rest: [String: Any] = ["plan": "quiet", "minutes": 10]
+        let valid = try decode([stretch, view, rest])
+        XCTAssertEqual(valid.schedule?.steps.map(\.seconds), [120, 180, 600])
+        let invalid: [Any] = [
+            NSNull(), [], [view, rest], [stretch, stretch, rest], [stretch, view, view, rest],
+            [["plan": "ease", "minutes": true]], [["plan": "ease", "minutes": 1.5]],
+            [["plan": "ease", "minutes": Int.max]], [["plan": "ease", "minutes": 0]],
+            [["plan": "ease", "minutes": 30]], [["plan": "ease", "seconds": 1]],
+            [["plan": "ease", "minutes": 1, "extra": 0]], [stretch, ["plan": "guide", "minutes": 3]]
+        ]
+        for value in invalid { XCTAssertThrowsError(try decode(value), "\(value)") }
     }
 
     func testRejectsMalformedOversizedOrMislabeledResponses() throws {

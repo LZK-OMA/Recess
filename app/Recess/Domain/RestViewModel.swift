@@ -82,14 +82,12 @@ final class RestViewModel {
 
     private(set) var page = Page.home
     private(set) var plan = RestPlan.quiet
-    private(set) var pendingLocalMinutes: Int?
     var draft = RestDraft.fresh {
         didSet {
             guard draft != oldValue else { return }
             cancelRequest()
             preview = nil
             previewNotice = nil
-            if draft.minutes != nil { pendingLocalMinutes = nil }
             if oldValue.note != draft.note {
                 draftCard = nil
                 hasManualCard = false
@@ -123,23 +121,29 @@ final class RestViewModel {
     var reminderDate: Date? { page == .resting ? session?.endAt : nil }
     var personalized: Bool { archive.history != nil }
     var historyCount: Int { archive.history?.count ?? 0 }
-    private var historyPick: RestPlan? {
-        archive.history?.preferred(for: conditions)
+    var combinationHistoryCount: Int { archive.history?.combinationCount ?? 0 }
+    var totalHistoryCount: Int { historyCount + combinationHistoryCount }
+    private var historyPick: RestRoutine? {
+        archive.history?.preferredRoutine(for: conditions)
     }
-    var matchesHistory: Bool { !routine.isCombination && historyPick == plan }
+    var matchesHistory: Bool { session == nil && historyPick == routine }
+    // Apply history only to the displayed selection. A correction, a swap
+    // or clearing history can always return to the original checked reply.
+    private var selectedDraft: RestDraft {
+        var selected = conditions
+        if let match = historyPick, match.isCombination, match.steps.first?.plan == plan {
+            try? selected.acceptSchedule(match)
+        }
+        return selected
+    }
     var isPersonalNote: Bool { draft.isPersonalNote }
     var routine: RestRoutine {
         if let session { return session.extended ? .single(.quiet, minutes: 1) : session.routine }
-        if plan == .ease, let combination = conditions.combination { return combination }
-        return .single(plan, minutes: conditions.minutes ?? 0)
+        return selectedDraft.routine(for: plan)
     }
     var canSwap: Bool { options.count > 1 }
 
-    private var options: [RestPlan] {
-        var choices = conditions.offers
-        if conditions.combination != nil { choices.append(.ease) }
-        return choices
-    }
+    private var options: [RestPlan] { conditions.offers }
 
     init(store: RestStore, now: @escaping () -> Date = Date.init,
          assistant: any RestAssistant = PreviewAssistant(),
@@ -198,13 +202,14 @@ final class RestViewModel {
         draft = revised
         if var checked = reviewed {
             change(&checked.conditions)
+            checked.conditions.resetSchedule()
             preview = checked
         }
         selectPlan()
     }
 
     func canAddFeeling(_ feeling: RestFeeling) -> Bool {
-        guard page == .confirm, !preparing, conditions.minutes == 5,
+        guard page == .confirm, !preparing, (conditions.minutes ?? 0) >= 2,
               !conditions.unverifiedDescription, !conditions.quietRequested,
               plan != .guide && plan != .walk else { return false }
         switch feeling {
@@ -233,12 +238,6 @@ final class RestViewModel {
             selection.soundChosen = true
             selection.movementChosen = true
         }
-    }
-
-    func startPendingLocal() {
-        guard page == .home, draft.minutes == nil, let minutes = pendingLocalMinutes else { return }
-        chooseMinutes(minutes)
-        start()
     }
 
     func suggest(simulate: Bool = true) {
@@ -338,7 +337,10 @@ final class RestViewModel {
             updated.canLeave = false
             updated.wantsWalk = false
             updated.movementChosen = true
-            if limits.excludesStretch { updated.excludesStretch = true }
+            if limits.excludesStretch {
+                updated.excludesStretch = true
+                if request.correction != nil { updated.supersededStretchPermission = true }
+            }
         }
         if limits.wantsGuide == false || updated.quietOnly {
             updated.wantsGuide = false
@@ -367,10 +369,7 @@ final class RestViewModel {
         var updated = confirmed
         updated.minutes = nil
         draft = updated
-        pendingLocalMinutes = confirmed.minutes.flatMap { RestDraft.localMinutes.contains($0) ? $0 : nil }
-        previewNotice = pendingLocalMinutes == nil
-            ? "请重新选择 1～30 分钟的整数时长。"
-            : "未发送。可以按原话在本机休息，或重选 1、3、5 分钟用 AI 整理。"
+        previewNotice = "请重新选择 1～30 分钟的整数时长。"
     }
 
     private func selectPlan() {
@@ -379,8 +378,14 @@ final class RestViewModel {
             plan = .quiet
         } else if let explicit = choices.first, explicit == .guide || explicit == .walk {
             plan = explicit
-        } else if let preferred = historyPick {
+        } else if let preferred = historyPick?.steps.first?.plan {
             plan = preferred
+        } else if conditions.localOnlyFeelings, let local = choices.first {
+            // The request intentionally omits these taps. Keep them when
+            // ranking the verified schedules on this device.
+            plan = local
+        } else if let proposed = conditions.suggestedRoutine?.steps.first?.plan, choices.contains(proposed) {
+            plan = proposed
         } else if conditions.combination != nil {
             plan = .ease
         } else if conditions.excludesStretch && conditions.wantsEyeRest && choices.contains(.view) {
@@ -396,6 +401,7 @@ final class RestViewModel {
         let correction = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard page == .confirm, isPreview, !correction.isEmpty, !preparing, consent == nil else { return }
         var current = conditions
+        current.resetSchedule()
         current.note = draft.note
         let request = AssistanceRequest(draft: current, correction: correction)
         if usingDeepSeek {
@@ -592,7 +598,7 @@ final class RestViewModel {
     }
 
     func excludeStretch() {
-        guard routine.hasStretch else { return }
+        guard routine.hasStretch || plan == .walk else { return }
         refine {
             $0.excludesStretch = true
             $0.declinedExercise = true
@@ -606,7 +612,7 @@ final class RestViewModel {
         guard page == .confirm || page == .home,
               session == nil else { return }
         if preparing { keepOriginal() }
-        guard var active = RestSession(draft: conditions, plan: timerOnly ? .timer : plan, now: now(),
+        guard var active = RestSession(draft: selectedDraft, plan: timerOnly ? .timer : plan, now: now(),
                                        routine: timerOnly ? nil : routine) else {
             return
         }
@@ -702,7 +708,8 @@ final class RestViewModel {
     func leave() {
         guard page == .result, let session else { return }
         var next = archive
-        if !session.isExpired(at: now()) { next.history?.record(session) }
+        let time = now()
+        if !session.isExpired(at: time) { next.history?.record(session, at: time) }
         next.session = nil
         if save(next) { resetHome() }
     }

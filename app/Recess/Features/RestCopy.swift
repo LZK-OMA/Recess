@@ -51,7 +51,9 @@ extension RestFeeling {
 extension RestViewModel {
     var displayPlanTitle: String {
         guard routine.isCombination else { return plan.title }
-        return routine.hasView ? "松肩，也歇歇眼睛" : "坐久了，松一松"
+        if plan == .walk { return "走一圈，回来歇歇" }
+        if routine.hasStretch { return routine.hasView ? "松肩，也歇歇眼睛" : "坐久了，松一松" }
+        return "看看远处，再歇一会儿"
     }
 
     var displayStartTitle: String {
@@ -59,17 +61,30 @@ extension RestViewModel {
     }
 
     var displayPlanReason: String {
+        if matchesHistory, let scene = conditions.scene {
+            if routine.isCombination {
+                let steps = routine.steps.map(\.plan.shortName).joined(separator: "、")
+                return "你在\(scene.title)试过这套「\(steps)」，给整轮选了「恢复了些」。"
+            }
+            return "你在\(scene.title)\(plan.title)后，曾选过「恢复了些」。"
+        }
         if routine.isCombination {
-            if routine.hasView {
-                if isPreview && conditions.watchingComputer && !conditions.canLeave {
-                    return "电脑需要照看，就在座位上活动一下，再让眼睛离开屏幕。"
-                }
+            if plan == .walk {
+                return "你想走走，也方便离座。在附近走一圈，回来坐着歇一会儿。"
+            }
+            let staying = conditions.watchingComputer && !conditions.canLeave
+            if routine.hasStretch && routine.hasView {
+                if staying { return "电脑需要照看，就在座位上活动一下肩膀，也让眼睛离开屏幕。" }
                 return "先在座位上活动一下肩膀，再把视线从屏幕上移开。"
             }
-            return "坐久了，先活动一下肩膀和手腕，再舒服地歇一会儿。"
-        }
-        if matchesHistory, let scene = conditions.scene {
-            return "你在\(scene.title)\(plan.title)后，曾选过「恢复了些」。"
+            if routine.hasStretch {
+                return staying
+                    ? "电脑需要照看，就在座位上活动一下肩膀，再歇一会儿。"
+                    : "坐久了，先活动一下肩膀和手腕，再舒服地歇一会儿。"
+            }
+            return staying
+                ? "电脑需要照看，留在座位上看看远处，再安静歇一会儿。"
+                : "先让视线离开屏幕，看看远处，再安静歇一会儿。"
         }
         if conditions.unverifiedDescription { return "本地方案，保留原话" }
         if plan == .quiet {
@@ -91,6 +106,7 @@ extension RestPlan {
         switch self {
         case .ease: "舒展"
         case .view: "看远"
+        case .walk: "走动"
         case .quiet: "静休"
         default: title
         }
@@ -160,6 +176,9 @@ extension RestSession {
             switch phase.plan {
             case .ease: return "轻轻活动肩膀和手腕，\n按舒服的幅度来。"
             case .view: return "把视线从屏幕上移开，\n找一处远景看看。"
+            case .walk:
+                let afterWalk = routine.steps.dropFirst(phase.index + 1).reduce(0) { $0 + $1.seconds }
+                return "在附近走一圈，\n整轮还剩 \(afterWalk / 60) 分钟时回座。"
             case .quiet: return "找个舒服的姿势，\n接下来什么都不用做。"
             default: break
             }
@@ -171,7 +190,7 @@ extension RestSession {
         if phase.plan == .quiet {
             if feelings.contains(.quiet) { return "什么都不用做，舒服地坐一会儿。" }
             if feelings.contains(.upset) { return "按自己的节奏呼吸，\n不急着处理刚才的事。" }
-            if feelings.contains(.tired) { return "这几分钟不用想答案，\n先把手机扣下。" }
+            if feelings.contains(.tired) { return "先不用想答案，\n把手机扣下歇一会儿。" }
             if feelings.contains(.stuck) { return "先把书合上，回来再继续。" }
         }
         return phase.plan.guidance

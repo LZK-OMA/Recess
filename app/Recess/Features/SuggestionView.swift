@@ -143,9 +143,16 @@ struct SuggestionView: View {
         }
     }
 
+    private var recommendationTitle: String {
+        guard model.routine.isCombination, let minutes = model.conditions.minutes else {
+            return model.displayPlanTitle
+        }
+        return minutes == 5 ? "给自己五分钟，松一松" : "歇 \(minutes) 分钟，松一松"
+    }
+
     private var recommendation: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(model.routine.isCombination ? "给自己五分钟，松一松" : model.displayPlanTitle)
+            Text(recommendationTitle)
                 .font(.recessSerif(34, relativeTo: .largeTitle))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
@@ -254,7 +261,7 @@ struct SuggestionView: View {
                 correctionControls
                 Divider()
             }
-            if model.routine.hasStretch {
+            if model.routine.hasStretch || model.plan == .walk {
                 adjustment("不想活动", id: "excludeStretch", action: model.excludeStretch)
             }
             if model.canAddFeeling(.stiff) {
@@ -295,7 +302,7 @@ struct SuggestionView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(model.usingDeepSeek ? "DeepSeek 整理 · 补充或更正休息条件" : "补充或更正休息条件")
                 .font(.headline)
-            TextField("例如，只剩一分钟，也不能出去了", text: $correction)
+            TextField("例如，只剩 7 分钟，不能离座", text: $correction)
                 .textFieldStyle(.roundedBorder)
                 .focused($editingCorrection)
                 .privacySensitive()
@@ -328,6 +335,7 @@ private struct SchedulePreview: View {
         switch plan {
         case .ease: "轻轻活动肩膀和手腕"
         case .view: "看看窗外或远处"
+        case .walk: "在附近走一圈再回座"
         case .quiet: "舒服地坐一会儿"
         default: plan.title
         }
@@ -356,7 +364,8 @@ private struct SchedulePreview: View {
                 .foregroundStyle(RecessStyle.green)
             layout {
                 Text(time).font(.headline)
-                    .frame(width: stacked ? nil : 70, alignment: .leading)
+                    .fixedSize(horizontal: !stacked, vertical: true)
+                    .frame(minWidth: stacked ? nil : 70, alignment: .leading)
                 Text(text).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 6)

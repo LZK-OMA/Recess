@@ -5,9 +5,21 @@ import XCTest
 final class RestDraftTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_700_000_000)
 
+    func testHomeShortcutsAndEveryCustomDurationSupportAssistance() {
+        XCTAssertEqual(RestDraft.shortcuts, [5, 10, 15])
+        XCTAssertEqual(RestDraft.fresh.minutes, 5)
+        XCTAssertNil(RestDraft(minutes: nil).customMinutes)
+        for minutes in RestDraft.localMinutes {
+            let draft = RestDraft(minutes: minutes)
+            XCTAssertEqual(draft.customMinutes, [5, 10, 15].contains(minutes) ? nil : minutes)
+            XCTAssertTrue(draft.supportsAssistance)
+        }
+    }
+
     func testUnsupportedDurationsCannotStartEvenInTimerMode() {
         for duration in [nil, -1, 0, 31, Int.max] as [Int?] {
             let draft = RestDraft(minutes: duration)
+            XCTAssertFalse(draft.supportsAssistance)
             XCTAssertTrue(draft.offers.isEmpty)
             for plan in RestPlan.allCases {
                 XCTAssertNil(RestSession(draft: draft, plan: plan, now: start))
@@ -20,17 +32,23 @@ final class RestDraftTests: XCTestCase {
             let draft = RestDraft(minutes: m, need: .stiff, canLeave: true, wantsWalk: true, wantsGuide: true)
             XCTAssertTrue(RestPlan.quiet.supports(minutes: m))
             XCTAssertTrue(RestPlan.timer.supports(minutes: m))
-            XCTAssertEqual(RestPlan.view.supports(minutes: m), [1, 3, 5].contains(m))
-            XCTAssertEqual(RestPlan.ease.supports(minutes: m), [1, 3].contains(m))
-            XCTAssertEqual(RestPlan.walk.supports(minutes: m), [3, 5].contains(m))
+            XCTAssertEqual(RestPlan.view.supports(minutes: m), m <= 5)
+            XCTAssertEqual(RestPlan.ease.supports(minutes: m), m <= 3)
+            XCTAssertEqual(RestPlan.walk.supports(minutes: m), (3...5).contains(m))
             XCTAssertEqual(RestPlan.guide.supports(minutes: m), [3, 5].contains(m))
-            XCTAssertEqual(draft.supportsAssistance, [1, 3, 5].contains(m))
-            if !draft.supportsAssistance { XCTAssertEqual(draft.offers, [.quiet]) }
+            XCTAssertEqual(draft.offers.contains(.walk), m >= 3)
+            XCTAssertEqual(draft.offers.contains(.guide), [3, 5].contains(m))
+            for plan in draft.offers {
+                let routine = draft.routine(for: plan)
+                XCTAssertTrue(routine.isValid(for: m))
+                XCTAssertEqual(routine.steps.first?.plan, plan)
+                XCTAssertNotNil(RestSession(draft: draft, plan: plan, now: start, routine: routine))
+            }
         }
     }
 
     func testBasicOptionsAndTimerRequireNoOtherInput() throws {
-        for minutes in [1, 3, 5] {
+        for minutes in 1...30 {
             let draft = RestDraft(minutes: minutes)
             XCTAssertEqual(draft.offers, [.quiet, .view])
             let timer = try XCTUnwrap(RestSession(draft: draft, plan: .timer, now: start))
@@ -54,13 +72,14 @@ final class RestDraftTests: XCTestCase {
         XCTAssertFalse(draft.offers.contains(.walk))
     }
 
-    func testStretchIsOnlyOfferedForShortBreaksWithStiffness() {
+    func testStretchNeedsStiffnessAndDoesNotFillLongBreaks() {
         var draft = RestDraft(minutes: 1, need: .stiff)
         XCTAssertEqual(draft.offers.first, .ease)
         draft.minutes = 3
         XCTAssertEqual(draft.offers.first, .ease)
         draft.minutes = 5
-        XCTAssertFalse(draft.offers.contains(.ease))
+        XCTAssertEqual(draft.routine(for: .ease), .shoulders)
+        XCTAssertFalse(RestPlan.ease.supports(minutes: 5))
         draft.minutes = 3
         draft.need = .quiet
         XCTAssertFalse(draft.offers.contains(.ease))

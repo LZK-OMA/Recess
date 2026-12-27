@@ -24,6 +24,13 @@ struct RestingView: View {
                         VStack(spacing: 0) {
                             illustration(for: phase, size: geometry.size)
                             stageHeader(phase)
+                            if phase.plan == .walk && phase.count > 1 {
+                                // The large clock includes the time reserved after returning.
+                                Text("整轮剩余时间")
+                                    .font(.subheadline)
+                                    .foregroundStyle(RecessStyle.muted)
+                                    .padding(.top, 8)
+                            }
                             countdown(seconds: session.remaining(at: now))
                             if let message = session.instruction(for: phase) {
                                 Text(message)
@@ -43,10 +50,8 @@ struct RestingView: View {
                             }
                         }
                     }
-                    if session.currentPlan == .guide {
+                    if !session.extended && (session.currentPlan == .guide || session.allowsAmbientSound) {
                         GuideControls(session: session)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 12)
                     }
                     if let notice = remindersNotice,
                        notice != "已设置到点提醒", notice != "到点提醒已关闭" {

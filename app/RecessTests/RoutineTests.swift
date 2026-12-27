@@ -29,6 +29,73 @@ final class RoutineTests: XCTestCase {
         XCTAssertFalse(model.preparing)
     }
 
+    @MainActor
+    func testEveryMinuteHasAnExactLocalScheduleAndRestoresTheSameDeadline() async throws {
+        let examples = [1: [1], 2: [1, 1], 3: [1, 2], 4: [1, 2, 1], 5: [1, 2, 2],
+                        7: [1, 2, 4], 8: [2, 3, 3], 10: [2, 3, 5], 15: [2, 3, 10],
+                        23: [2, 3, 18], 30: [2, 3, 25]]
+        let model = launch()
+        model.previewMode = .local
+        for minutes in 1...30 {
+            model.chooseMinutes(minutes)
+            model.editNote(sample)
+            model.suggest()
+            try await settle(model)
+            XCTAssertTrue(model.isPreview)
+            XCTAssertFalse(model.conditions.canLeave || model.conditions.wantsGuide)
+            let schedule = model.routine
+            XCTAssertTrue(schedule.isValid(for: minutes))
+            XCTAssertEqual(schedule.steps.first?.plan, minutes == 1 ? .view : .ease)
+            XCTAssertEqual(schedule.steps.reduce(0) { $0 + $1.seconds }, minutes * 60)
+            if let expected = examples[minutes] {
+                XCTAssertEqual(schedule.steps.map { $0.seconds / 60 }, expected)
+            }
+            model.start()
+            let session = try XCTUnwrap(launch().session)
+            XCTAssertEqual(session.routine, schedule)
+            XCTAssertEqual(session.remaining(at: now), minutes * 60)
+            XCTAssertEqual(session.card, card)
+            model.finishEarly()
+            model.leave()
+            XCTAssertEqual(model.draft.minutes, 5)
+        }
+    }
+
+    @MainActor
+    func testLongBreakPersonalizationMatchesTheExactDurationAndNeverOverridesARestriction() async throws {
+        let model = launch()
+        model.setPersonalization(true)
+        model.chooseMinutes(15)
+        model.draft.scene = .library
+        model.toggleFeeling(.stiff)
+        model.swap()
+        XCTAssertEqual(model.plan, .quiet)
+        model.start()
+        model.finishEarly()
+        model.rate(.better)
+        model.leave()
+
+        model.previewMode = .local
+        for minutes in [10, 15] {
+            model.chooseMinutes(minutes)
+            model.draft.scene = .library
+            model.editNote("坐久了有点僵。回来核对表格。")
+            model.suggest()
+            try await settle(model)
+            XCTAssertTrue(model.isPreview)
+            XCTAssertEqual(model.matchesHistory, minutes == 15)
+            XCTAssertEqual(model.plan, minutes == 15 ? .quiet : .ease)
+            model.changeConditions()
+        }
+        model.clearHistory()
+        model.suggest()
+        try await settle(model)
+        XCTAssertEqual(model.plan, .ease)
+        model.chooseQuiet()
+        XCTAssertFalse(model.canSwap)
+        XCTAssertEqual(model.routine, .single(.quiet, minutes: 15))
+    }
+
     func testShorteningBreakDoesNotAskToSendUnsupportedActivities() throws {
         let model = launch()
         model.draft = RestDraft(minutes: 5, canLeave: true, wantsWalk: true, wantsGuide: true)
@@ -105,7 +172,8 @@ final class RoutineTests: XCTestCase {
             XCTAssertEqual(model.plan, .ease)
             XCTAssertFalse(model.routine.isCombination)
             model.chooseMinutes(10)
-            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertEqual(model.routine.steps.map(\.plan), [.ease, .quiet])
+            XCTAssertEqual(model.routine.steps.map(\.seconds), [120, 480])
             model.chooseMinutes(5)
             XCTAssertEqual(model.routine, .shoulders)
             model.toggleFeeling(.quiet)
@@ -368,6 +436,37 @@ final class RoutineTests: XCTestCase {
         XCTAssertEqual(model.returnCard, card)
     }
 
+    @MainActor
+    func testSingleFeelingHistoryCannotOverrideTwoVerifiedNeeds() async throws {
+        let model = launch()
+        model.setPersonalization(true)
+        model.draft.scene = .library
+        model.toggleFeeling(.stiff)
+        model.swap()
+        XCTAssertEqual(model.plan, .quiet)
+        model.start()
+        model.finishEarly()
+        model.rate(.better)
+        model.leave()
+
+        model.previewMode = .local
+        model.draft = RestDraft(minutes: 5, scene: .library, note: sample)
+        model.suggest()
+        try await settle(model)
+        XCTAssertTrue(model.isPreview)
+        XCTAssertTrue(model.conditions.wantsEyeRest && model.conditions.wantsStretch)
+        XCTAssertFalse(model.matchesHistory)
+        XCTAssertEqual(model.routine, .shouldersAndEyes)
+        XCTAssertEqual(model.returnCard, card)
+
+        // A correction that leaves only the exact original need may use that rating again.
+        model.correct("眼睛不酸了。")
+        try await settle(model)
+        XCTAssertTrue(model.matchesHistory)
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertEqual(model.returnCard, card)
+    }
+
     func testHistoryNeverTurnsARoutineRatingIntoASingleExercisePreference() {
         let model = launch()
         model.setPersonalization(true)
@@ -382,8 +481,10 @@ final class RoutineTests: XCTestCase {
         model.rate(.better)
         model.leave()
         XCTAssertEqual(model.historyCount, 0)
+        XCTAssertEqual(model.combinationHistoryCount, 1)
         model.draft.scene = .library
         model.toggleFeeling(.stiff)
+        XCTAssertFalse(model.matchesHistory)
         model.swap()
         XCTAssertEqual(model.plan, .quiet)
         model.start()
@@ -396,5 +497,129 @@ final class RoutineTests: XCTestCase {
         XCTAssertEqual(model.plan, .quiet)
         model.clearHistory()
         XCTAssertEqual(model.routine, .shoulders)
+    }
+
+    func testCompletedRoutineReplaysTheEntireReviewedSplitForReversedFeelingsAndCanBeCleared() throws {
+        var model = launch()
+        model.setPersonalization(true)
+        var original = RestDraft(minutes: 10, scene: .library)
+        original.setFeelings([.eyes, .stiff])
+        let split = RestRoutine(steps: [
+            RestStep(plan: .ease, seconds: 60), RestStep(plan: .view, seconds: 120),
+            RestStep(plan: .quiet, seconds: 420)
+        ])
+        try original.acceptSchedule(split)
+        model.draft = original
+        model.start()
+        XCTAssertEqual(model.session?.routine, split)
+        now.addTimeInterval(600)
+        model.refresh()
+        model.rate(.worse)
+        model.extend()
+        now.addTimeInterval(60)
+        model = launch()
+        XCTAssertEqual(model.page, .result)
+        model.rate(.better)
+        model.leave()
+        model.leave()
+        model = launch()
+        XCTAssertEqual(model.historyCount, 0)
+        XCTAssertEqual(model.combinationHistoryCount, 1)
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertFalse(model.matchesHistory)
+
+        model.chooseMinutes(10)
+        model.draft.scene = .library
+        model.toggleFeeling(.stiff)
+        XCTAssertFalse(model.matchesHistory)
+        model.toggleFeeling(.eyes)
+        XCTAssertTrue(model.matchesHistory)
+        XCTAssertEqual(model.routine, split)
+        XCTAssertNil(model.conditions.suggestedRoutine)
+        model.suggest()
+        model.swap()
+        XCTAssertFalse(model.matchesHistory)
+        model.swap()
+        model.swap()
+        XCTAssertTrue(model.matchesHistory)
+        model.start()
+        XCTAssertEqual(launch().session?.routine, split)
+        model.finishEarly()
+        model.leave() // no feedback, keep the previous rating
+        XCTAssertEqual(model.totalHistoryCount, 1)
+        original.resetSchedule()
+        model.draft = original
+        XCTAssertTrue(model.matchesHistory)
+        model.clearHistory()
+        XCTAssertTrue(model.personalized)
+        XCTAssertFalse(model.matchesHistory)
+        XCTAssertEqual(model.routine, original.routine(for: .ease))
+        XCTAssertNotEqual(model.routine, split)
+        XCTAssertEqual(launch().totalHistoryCount, 0)
+    }
+
+    func testRejectionReranksCompleteRoutinesAndDisablingPersonalizationDeletesBothKinds() {
+        let model = launch()
+        model.setPersonalization(true)
+        let draft = RestDraft(minutes: 10, scene: .dorm, need: .stiff)
+        for choice in [RestPlan.quiet, .ease, .view] {
+            model.draft = draft
+            for _ in 0..<3 where model.plan != choice { model.swap() }
+            XCTAssertEqual(model.plan, choice)
+            model.start()
+            now.addTimeInterval(600)
+            model.refresh()
+            model.rate(.better)
+            model.leave()
+        }
+        XCTAssertEqual(model.historyCount, 1)
+        XCTAssertEqual(model.combinationHistoryCount, 2)
+        model.draft = draft
+        XCTAssertEqual(model.plan, .view)
+        XCTAssertTrue(model.matchesHistory)
+        model.excludeDistantView()
+        XCTAssertEqual(model.plan, .ease)
+        XCTAssertFalse(model.routine.hasView)
+        XCTAssertTrue(model.matchesHistory)
+        model.excludeStretch()
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertTrue(model.matchesHistory)
+        model.draft = draft
+        model.setPersonalization(false)
+        XCTAssertFalse(model.matchesHistory)
+        XCTAssertEqual(model.plan, .ease)
+        let restored = launch()
+        XCTAssertFalse(restored.personalized)
+        restored.setPersonalization(true)
+        restored.draft = draft
+        XCTAssertFalse(restored.matchesHistory)
+        XCTAssertEqual(restored.totalHistoryCount, 0)
+    }
+
+    func testSkippedAndEarlyFlagsSurviveRelaunchAndPreventPositiveReuse() throws {
+        var model = launch()
+        model.setPersonalization(true)
+        let draft = RestDraft(minutes: 5, scene: .library, need: .stiff)
+        for skip in [true, false] {
+            model.draft = draft
+            model.start()
+            now.addTimeInterval(20)
+            if skip {
+                model.skipStep(0)
+                now.addTimeInterval(280)
+            } else {
+                model.finishEarly()
+            }
+            model = launch()
+            XCTAssertEqual(model.page, .result)
+            XCTAssertEqual(model.session?.skipped, skip)
+            XCTAssertEqual(model.session?.endedEarly, !skip)
+            model.rate(.better)
+            model.leave()
+            model.draft = draft
+            XCTAssertFalse(model.matchesHistory)
+        }
+        XCTAssertEqual(model.combinationHistoryCount, 2)
+        XCTAssertEqual(model.historyCount, 0)
     }
 }

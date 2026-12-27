@@ -32,6 +32,7 @@ struct AssistanceReply: Equatable {
     var wantsGuide: Bool?
     var minutes: Int?
     var reasonQuote: String?
+    var schedule: RestRoutine?
     // Local evidence only. Not a field of the model response.
     var excludesStretch = false
     var routineSignals = RoutineSignals()
@@ -131,7 +132,7 @@ struct CheckedSuggestion {
             }
         }
         if isCorrection {
-            if let minutes = reply.minutes, !RestDraft.assistantMinutes.contains(minutes) {
+            if let minutes = reply.minutes, !RestDraft.localMinutes.contains(minutes) {
                 throw CorrectionIssue.unsupportedDuration
             }
             if reply.minutes == nil, reply.need == nil, reply.movement == nil, reply.wantsGuide == nil,
@@ -151,6 +152,7 @@ struct CheckedSuggestion {
         self.online = online
         let quote = online ? PreviewAssistant.verifiedReason(reply.reasonQuote, for: request, card: card) : nil
         var selected = request.draft
+        selected.resetSchedule()
         var differences = [String]()
         if let minutes = reply.minutes ?? evidence.minutes {
             guard evidence.minutes == minutes else { throw SuggestionRejection.durationMismatch }
@@ -195,6 +197,8 @@ struct CheckedSuggestion {
         } else if evidence.wantsGuide == false || reply.wantsGuide == false {
             if selected.wantsGuide && !isCorrection { differences.append("原话限制声音，这次保持静音。") }
             selected.wantsGuide = false
+            // A verified sound veto also excludes the optional ambient player.
+            selected.soundChosen = true
         } else if reply.wantsGuide == true {
             throw SuggestionRejection.soundMismatch
         }
@@ -220,9 +224,27 @@ struct CheckedSuggestion {
             selected.wantsGuide = false
         }
         let offers = selected.offers
+        // A ranking is not a sequence. An explicit sequence is binding only
+        // after both its duration and every activity have been checked.
+        if let schedule = reply.schedule {
+            guard schedule.steps.first?.plan == reply.plans.first else {
+                throw SuggestionRejection.invalidPlans
+            }
+            // A valid proposal can still miss one of two confirmed needs.
+            // Validate it in full before preferring an existing local option.
+            // Never splice an extra activity into a model's time allocation.
+            let localPair = selected.combination
+            try selected.acceptSchedule(schedule)
+            if !schedule.hasStretch || !schedule.hasView,
+               let localPair, localPair.hasView, offers.first == .ease {
+                try selected.acceptSchedule(localPair)
+            }
+        }
         if let supported = reply.plans.first(where: offers.contains) {
             if offers.contains(.guide) {
                 first = .guide
+            } else if let checkedFirst = selected.suggestedRoutine?.steps.first?.plan {
+                first = checkedFirst
             } else if isCorrection, request.draft.canLeave, request.draft.wantsWalk,
                       evidence.movement == .stay, offers.contains(.ease) {
                 // A new seat restriction can rule out a requested walk while

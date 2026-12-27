@@ -26,14 +26,17 @@ struct SettingsView: View {
                     ))
                     .accessibilityIdentifier("settings.personalization")
                     if model.personalized {
-                        Button("清空历史（\(model.historyCount) 条）", role: .destructive) {
+                        Text("单项 \(model.historyCount) 条，组合 \(model.combinationHistoryCount) 条")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings.historyBreakdown")
+                        Button("清空历史（\(model.totalHistoryCount) 条）", role: .destructive) {
                             confirmClear = true
                         }
-                        .disabled(model.historyCount == 0)
+                        .disabled(model.totalHistoryCount == 0)
                         .accessibilityIdentifier("settings.clearHistory")
                     }
                 } footer: {
-                    Text("仅参考同场景、同状态、同计划时长的最近三条单项反馈。组合休息和多选感受不计入单项历史。关闭即清空。")
+                    Text("按场景、感受和计划时长匹配，单项和组合各在本机保留最近三条反馈。组合支持多选感受，会标记跳过、提前结束和延长。只有完整结束并选了「恢复了些」的组合，才会整套推荐。关闭即清空。")
                 }
 
                 #if DEBUG

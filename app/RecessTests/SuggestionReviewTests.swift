@@ -54,6 +54,7 @@ final class SuggestionReviewTests: XCTestCase {
                 let reply = AssistanceReply(plans: [.guide, .quiet], card: card, wantsGuide: flag)
                 let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
                 XCTAssertFalse(result.conditions.wantsGuide)
+                XCTAssertTrue(result.conditions.soundChosen)
                 XCTAssertEqual(result.first, .quiet)
             }
         }
@@ -125,8 +126,9 @@ final class SuggestionReviewTests: XCTestCase {
         let fiveMinutes = AssistanceRequest(draft: draft, correction: "不能出去。")
         let long = AssistanceReply(plans: [.ease, .quiet], card: card, movement: .stay)
         let checked = try CheckedSuggestion(validating: fiveMinutes, reply: long, online: true)
-        XCTAssertEqual(checked.first, .quiet)
-        XCTAssertFalse(checked.conditions.offers.contains(.ease))
+        XCTAssertEqual(checked.first, .ease)
+        XCTAssertEqual(checked.conditions.routine(for: .ease), .shoulders)
+        XCTAssertFalse(RestPlan.ease.supports(minutes: 5))
     }
 
     func testDecliningActivityRemovesStretchAndWalkingEvenWhenRankedFirst() throws {
@@ -284,6 +286,44 @@ final class SuggestionReviewTests: XCTestCase {
                 assertRejected(.actionMismatch(.wrongRole), request, reply)
             }
         }
+    }
+
+    func testSchedulesCannotBypassActivityRestrictionsOrAddUnsupportedEyeRest() {
+        let dual = RestRoutine(steps: [
+            RestStep(plan: .ease, seconds: 60), RestStep(plan: .view, seconds: 120),
+            RestStep(plan: .quiet, seconds: 420)
+        ])
+        let walk = RestRoutine(steps: [
+            RestStep(plan: .walk, seconds: 240), RestStep(plan: .quiet, seconds: 360)
+        ])
+        func rejected(_ current: RestDraft, _ routine: RestRoutine, _ first: RestPlan) {
+            let reply = AssistanceReply(plans: [first, .quiet], card: ReturnCard(), schedule: routine)
+            assertRejected(.invalidPlans, AssistanceRequest(draft: current), reply)
+        }
+        var current = RestDraft(minutes: 10, note: "坐久了。")
+        rejected(current, dual, .ease)
+        current.note = "坐久了，眼睛酸。"
+        rejected(current, walk, .walk)
+        rejected(current, dual, .view)
+        rejected(current, .shouldersAndEyes, .ease)
+        current.excludesView = true
+        rejected(current, dual, .ease)
+        current.excludesView = false
+        current.declinedExercise = true
+        rejected(current, dual, .ease)
+        current = RestDraft(minutes: 10, canLeave: true, wantsWalk: true, note: "电脑没人看，不能离座。")
+        rejected(current, walk, .walk)
+        rejected(RestDraft(minutes: 5, note: "别出声。"), .single(.guide, minutes: 5), .guide)
+    }
+
+    func testVerifiedQuietScheduleAfterWalkVetoIsNotReplacedByLegacyStretchPreference() throws {
+        let request = AssistanceRequest(draft: draft, correction: "只剩两分钟，不能离座。")
+        let reply = AssistanceReply(plans: [.quiet], card: card, movement: .stay, minutes: 2,
+                                    schedule: .single(.quiet, minutes: 2))
+        let result = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(result.first, .quiet)
+        XCTAssertEqual(result.conditions.routine(for: result.first), reply.schedule)
+        XCTAssertFalse(result.conditions.offers.contains(.walk))
     }
 
     func testOnlyPunctuationPresentInTheSourceMayBeTrimmed() {

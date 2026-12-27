@@ -13,7 +13,7 @@ enum BreakDuration: Equatable {
         switch self {
         case .unspecified: false
         case .invalid: true
-        case .minutes(let value): !RestDraft.assistantMinutes.contains(value)
+        case .minutes(let value): !RestDraft.localMinutes.contains(value)
         }
     }
 }
@@ -34,7 +34,10 @@ struct PreviewAssistant: RestAssistant {
     func interpret(_ request: AssistanceRequest) -> AssistanceReply {
         let original = ParsedNote(request.draft.note)
         let correction = request.correction.map(ParsedNote.init)
-        let changes = correction?.signals ?? original.signals
+        var changes = correction?.signals ?? original.signals
+        if correction == nil && request.draft.supersededStretchPermission {
+            changes.routine.permitsStretch = false
+        }
 
         // 排序需要完整条件，但改口的回复只携带这次明确提及的字段。
         var selection = request.draft
@@ -104,16 +107,14 @@ private struct ParsedNote {
                 nextAction = action
             } else if clause.contains("回来") {
                 uncertain = true
+            } else if Self.isPlannedTask(clause) {
+                // Keep the full future marker. Quantities or symptoms in the
+                // object of a planned check are not present observations.
+                if nextAction != nil { uncertain = true }
+                nextAction = clause
             } else if Self.isProgress(clause) {
-                if Self.hasFutureLead(clause) {
-                    // A planned check can include a quantity. Verify only the
-                    // complete action, including its future marker.
-                    if nextAction != nil { uncertain = true }
-                    nextAction = clause
-                } else {
-                    if progress != nil { uncertain = true }
-                    progress = clause
-                }
+                if progress != nil { uncertain = true }
+                progress = clause
             } else {
                 conditions.append(clause)
                 if !BreakSignals(clause).isRecognized { uncertain = true }
@@ -130,8 +131,17 @@ private struct ParsedNote {
         text.matches(#"^(回来之后|回来后?|休息完|等会儿?|待会儿?)?再(说|决定|考虑)吧?$"#)
     }
 
+    private static let futureLead = #"^我?(稍后|待会儿?|等会儿?|打算|准备(?!好|工作|阶段))"#
+
     static func hasFutureLead(_ text: String) -> Bool {
-        text.matches(#"^我?(稍后|待会儿?|等会儿?|打算|准备(?!好|工作|阶段))"#)
+        text.matches(futureLead)
+    }
+
+    private static func isPlannedTask(_ text: String) -> Bool {
+        guard hasFutureLead(text) else { return false }
+        // A future lead alone can also introduce a rest preference.
+        return isProgress(text)
+            || text.matches(futureLead + #"(想|要)?(先|再|去|继续|接着)?(查|检查|检索|核对|复核|研究|搜索|搜|了解|记录|分析|复习|整理|阅读|重试).+"#)
     }
 
     /// A single unanswered question can legitimately produce no task. Mixed
@@ -259,26 +269,31 @@ struct RoutineSignals: Equatable {
     var permitsStretch = false
     var watchingComputer: Bool?
 
+    static func isPersonal(_ clause: String) -> Bool {
+        !clause.mentions("如果", "假如", "不确定", "不一定", "没说", "别人", "同学说", "室友说",
+                         "朋友说", "老师说", "听说", "之前想", "之前可以", "以前想")
+    }
+
     init(_ text: String = "") {
         guard !text.isEmpty else { return }
         for clause in ParsedNote.clauses(in: text) {
-            if clause.mentions("不想看远", "不看远", "看不了远", "看不见远", "看不到远", "不能看远",
-                               "不要看远", "不方便看远", "不想眺望", "没有远景", "没法看远") {
+            if clause.matches(#"(不想|不打算|不|不能|不要|不方便|没法|无法|别)(再)?(看(向)?远|往远处看|眺望)"#)
+                || clause.mentions("看不了远", "看不见远", "看不到远", "没有远景") {
                 rejectsView = true
             }
-            guard !clause.mentions("如果", "假如", "不确定", "不一定", "没说", "别人", "同学说", "室友说") else { continue }
-            if clause.matches(#"^(但|但是|不过|可|可是|因为)?(我的)?电脑(没人看|没人照看|需要照看|无人看管)(着)?$"#) {
+            guard Self.isPersonal(clause) else { continue }
+            if clause.matches(#"^(但|但是|不过|可|可是|因为)?(我的)?电脑(没人看|没人照看|无人看管|无人照看|(需要|要|得)(照看|有人看))着?$"#) {
                 watchingComputer = true
             } else if clause.contains("电脑") {
                 watchingComputer = false
             }
-            if clause.matches(#"(眼睛?|双眼)(并)?(一点也|一点都|完全|现在|已经|也|都)?(不|没|没有)(太|那么|有点)?(酸|累|疲劳|干涩)|不(需要|想)(歇歇|休息)(眼睛|眼)"#)
-                || clause.matches(#"(不是|没有|不觉得|没觉得)(眼睛?|双眼)(酸|累|疲劳|干涩)"#) {
+            if clause.matches(#"(眼睛?|双眼)(并)?(一点也|一点都|完全|现在|已经|也|都)?(不|没|没有)(太|那么|有点)?(发?酸|累|疲劳|干涩)|不(需要|想)(歇歇|休息)(眼睛|眼)"#)
+                || clause.matches(#"(不是|没有|不觉得|没觉得)(眼睛?|双眼)(发?酸|累|疲劳|干涩)"#) {
                 eyes = false
             } else if clause.matches(#"(眼睛?|双眼)(也|都|现在|好|很|有点|有些|有一点|有点儿|发|又)*(酸|累|疲劳|干涩)|歇歇眼睛|眼睛休息|休息一下眼睛"#) {
                 eyes = true
             }
-            if clause.matches(#"(没|没有|不是|并非)坐(很|太|多)?久|(不|没|没有)(再|太|觉得|那么)?(僵|肩酸)|不(是|觉得)有点僵"#) {
+            if clause.matches(#"(没|没有|不是|并非)坐(很|太|多)?久|(不|没|没有|不是|并非)(觉得)?(肩膀|肩颈)?(再|太|那么|有点|有些)?(发?僵|肩酸)"#) {
                 stiff = false
             } else if clause.matches(#"坐(得|的|了)?(好|很|太)?久|久坐|有点僵|有些僵|僵硬|发僵|肩酸|肩膀(也|都)?(很|有点)?僵"#) {
                 stiff = true
@@ -321,22 +336,23 @@ private struct BreakSignals {
     init(_ text: String) {
         routine = RoutineSignals(text)
         let uncertain = text.matches(#"(没(有)?|不是|未)(说|表示|确认)|不确定|不一定|未必|如果|假如"#)
-        let permission = text.mentions("能出去", "可以出去", "能离座", "可以离座", "可以走动", "可以散步")
-        let walking = text.mentions("走走", "走两步", "走动", "散步", "走一圈", "想走", "转转")
+        let personal = ParsedNote.clauses(in: text).filter(RoutineSignals.isPersonal).joined(separator: "，")
+        let permission = personal.mentions("能出去", "可以出去", "能离座", "可以离座", "可以走动", "可以散步")
+        let walking = personal.mentions("走走", "走两步", "走动", "散步", "走一圈", "想走", "转转")
         // Refusing activity also rules out stretching. Being unable to
         // leave the seat alone does not imply that preference.
-        let refusal = #"(不|别|没法|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意?|要)?再?"#
+        let refusal = #"(不|别|没法|没有|没打算|不打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意?|要)?再?"#
         let activity = #"(原地)?(活动|运动|舒展|伸展|拉伸|动(?=了|啊|吧|弹|一下|一动|身体|肩|手|腿|，|$))"#
         declinesActivity = text.matches(refusal + activity) || text.mentions("不想动", "不想走动")
         routine.rejectsMovement = declinesActivity
-        if declinesActivity || text.matches(refusal + "(走|离座|离开|出去|散步|动)")
+        if declinesActivity || routine.watchingComputer == true || text.matches(refusal + "(走|离座|离开|出去|散步|动)")
             || text.mentions("原地", "没人看", "无人看", "无人照看", "没人照看", "在座位上", "看着电脑") {
             movement = .stay
         } else if !uncertain && permission && walking {
             movement = .walk
         }
 
-        if text.matches(#"(不|别|没|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意|要)?再?(听|出声|播|放|开声|开音)"#)
+        if text.matches(#"(不|别|没|没有|没打算|不打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意|要)?再?(听|出声|播|放|开声|开音)"#)
             || text.mentions("静音", "不要声音", "声音关", "只想安静", "静休", "静一静")
             || (text.contains("室友") && text.contains("睡")) {
             guide = false
@@ -346,7 +362,7 @@ private struct BreakSignals {
 
         if declinesActivity || text.mentions("安静", "静休", "静一静") {
             need = .quiet
-        } else if routine.stiff == true || (routine.stiff == nil && text.mentions("舒展", "伸展")) {
+        } else if routine.stiff == true || (routine.stiff == nil && personal.mentions("舒展", "伸展")) {
             need = .stiff
         } else if text.contains("累") && !text.mentions("不累", "没累", "不太累") {
             need = .tired
@@ -377,7 +393,7 @@ private struct BreakSignals {
         let parts = text.components(separatedBy: "分钟")
         guard parts.count == 2 else { return .unspecified }
         let before = parts[0].trimmingCharacters(in: .whitespaces)
-        let pattern = #"(?:[-−负]\s*)?[0-9零一二两三四五六七八九十]+(?:[.点][0-9零一二三四五六七八九]+)?$"#
+        let pattern = #"(?:[-−负]\s*)?(?:半|[0-9零一二两三四五六七八九十]+(?:[.点][0-9零一二三四五六七八九]+)?)$"#
         guard let number = before.range(of: pattern, options: .regularExpression) else {
             return .unspecified
         }
@@ -386,7 +402,8 @@ private struct BreakSignals {
         let lead = #"^我?(现在|这次|时间|时长)?(就|想要?|要|先|只|还|再|请|帮我)?(能|可以|先|再)?"#
         let action = #"(歇|休息|放松|剩下?|有|改成|改为|调整到|调整为|定为|设为|给我|留|还有|想要|要|只有|还剩下?)$"#
         guard clause.isEmpty || clause.matches(lead + action),
-              !parts[1].matches(#"^\s*(课|视频|音频|的课|的引导|后再|前|半)"#) else { return .unspecified }
+              !parts[1].matches(#"^\s*(课|视频|音频|的课|的引导|后再|前)"#) else { return .unspecified }
+        if parts[1].matches(#"^\s*(半|(又|加)?\s*[0-9零一二两三四五六七八九十]+\s*秒)"#) { return .invalid }
         let token = String(before[number])
         let numerals = ["零": 0, "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
                         "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]

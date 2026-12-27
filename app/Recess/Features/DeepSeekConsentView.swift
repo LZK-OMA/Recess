@@ -7,6 +7,8 @@ struct DeepSeekConsentView: View {
     @Environment(\.scenePhase) private var phase
 
     private var draft: RestDraft { consent.request.draft }
+    private var durationTitle: String { consent.request.correction == nil ? "时长" : "改口前时长" }
+    private var durationValue: String { draft.minutes.map { "\($0) 分钟" } ?? "未指定" }
 
     private var movement: String {
         guard draft.movementChosen || draft.canLeave else { return "未指定" }
@@ -23,7 +25,7 @@ struct DeepSeekConsentView: View {
         NavigationStack {
             RestPage {
                 if consent.requiresReselection {
-                    Text("AI 整理支持 1、3、5 分钟。本次改口不会发送，确认后会保留更严格的条件和手改卡。")
+                    Text("休息时长需要是 1～30 分钟的整数。本次改口不会发送，重新选择时会保留更严格的条件和手改卡。")
                 } else {
                     #if DEBUG && RECESS_FIXTURE
                     Text("本机模拟服务 · 127.0.0.1:18787 · 仅用虚构样本")
@@ -40,11 +42,15 @@ struct DeepSeekConsentView: View {
                         message("本次改口", correction)
                     }
                     Divider()
-                    LabeledContent(consent.request.correction == nil ? "时长" : "改口前时长",
-                                   value: draft.minutes.map { "\($0) 分钟" } ?? "未指定")
-                    if consent.request.correction == nil, let mentioned = consent.mentionedMinutes,
-                       let minutes = draft.minutes {
-                        if mentioned != minutes {
+                    LabeledContent(durationTitle, value: durationValue)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(durationTitle)，\(durationValue)")
+                        .accessibilityIdentifier("consent.duration")
+                    if !consent.requiresReselection, let mentioned = consent.mentionedMinutes, let minutes = draft.minutes {
+                        if consent.request.correction != nil {
+                            Text("这次改为 \(mentioned) 分钟，确认后重新安排。").font(.subheadline)
+                                .accessibilityIdentifier("consent.correctedDuration")
+                        } else if mentioned != minutes {
                             Text("原话提到 \(mentioned) 分钟，保留手选的 \(minutes) 分钟。").font(.subheadline)
                         } else if model.draft.usesDefaultDuration && model.draft.minutes != minutes {
                             Text("已按原话预填 \(minutes) 分钟，请核对。").font(.subheadline)
@@ -69,13 +75,6 @@ struct DeepSeekConsentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } actions: {
                 if consent.requiresReselection {
-                    if let minutes = consent.mentionedMinutes, RestDraft.localMinutes.contains(minutes) {
-                        ActionButton(title: "本机休息 \(minutes) 分钟", symbol: "play.fill") {
-                            model.stayLocal(consent.id)
-                            model.startPendingLocal()
-                        }
-                        .accessibilityIdentifier("consent.startLocal")
-                    }
                     ActionButton(title: "保留限制，重新选时长", primary: false) { model.stayLocal(consent.id) }
                         .accessibilityIdentifier("consent.reselect")
                 } else {

@@ -10,6 +10,205 @@ final class RestSessionTests: XCTestCase {
         return try JSONDecoder().decode(RestSession.self, from: data)
     }
 
+    private func routine(_ entries: (RestPlan, Int)...) -> RestRoutine {
+        RestRoutine(steps: entries.map { RestStep(plan: $0.0, seconds: $0.1) })
+    }
+
+    func testAmbientSoundAvailabilityIsLockedAtStartAndPersistsOnlyForEligibleRests() throws {
+        var multi = RestDraft(minutes: 10)
+        multi.setFeelings([.stiff, .eyes])
+        let cases: [(RestDraft, RestPlan, Bool)] = [
+            (.fresh, .quiet, true), (multi, .ease, true), (.fresh, .timer, false),
+            (RestDraft(minutes: 5, wantsGuide: true), .guide, false),
+            (RestDraft(minutes: 5, wantsGuide: true), .quiet, false),
+            (RestDraft(minutes: 5, soundChosen: true), .view, false),
+            (RestDraft(minutes: 5, need: .quiet), .quiet, false),
+            (RestDraft(minutes: 5, quietOnly: true), .quiet, false),
+            (RestDraft(minutes: 5, note: "别开声音"), .quiet, false),
+            (RestDraft(minutes: 5, note: "私人便签", isPersonalNote: true), .quiet, true)
+        ]
+        for (draft, plan, expected) in cases {
+            let session = try XCTUnwrap(RestSession(draft: draft, plan: plan, now: start))
+            XCTAssertEqual(session.allowsAmbientSound, expected)
+            XCTAssertEqual(try restored(session).allowsAmbientSound, expected)
+        }
+        let session = try XCTUnwrap(RestSession(draft: multi, plan: .ease, now: start))
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
+        for field in ["allowsAmbientSound", "routine", "skips", "feelings", "endedEarly"] {
+            var damaged = saved
+            damaged[field] = nil
+            let copy = try JSONDecoder().decode(RestSession.self, from: JSONSerialization.data(withJSONObject: damaged))
+            XCTAssertFalse(copy.allowsAmbientSound)
+        }
+    }
+
+    func testEveryOfferedScheduleRestoresAtItsActualDuration() throws {
+        for minutes in 1...30 {
+            var draft = RestDraft(minutes: minutes, canLeave: true, wantsWalk: true, wantsGuide: true)
+            draft.setFeelings([.eyes, .stiff])
+            for plan in draft.offers + [.timer] {
+                let expected = draft.routine(for: plan)
+                XCTAssertTrue(expected.isValid(for: minutes))
+                let session = try XCTUnwrap(RestSession(draft: draft, plan: plan, now: start, routine: expected))
+                let copy = try restored(session)
+                XCTAssertEqual(copy, session)
+                XCTAssertEqual(copy.remaining(at: start), minutes * 60)
+                var boundary = start
+                for step in expected.steps {
+                    XCTAssertEqual(copy.phase(at: boundary).plan, step.plan)
+                    XCTAssertEqual(copy.phase(at: boundary).secondsRemaining, step.seconds)
+                    boundary.addTimeInterval(TimeInterval(step.seconds))
+                }
+                XCTAssertEqual(boundary, copy.endAt)
+                XCTAssertEqual(copy.remaining(at: boundary), 0)
+                XCTAssertFalse(copy.phase(at: boundary).canSkip)
+            }
+        }
+    }
+
+    func testValidSchedulesRequireBoundedWholeMinutesAndAllowedOrder() {
+        for minutes in [Int.min, 0] + Array(1...31) + [Int.max] {
+            for plan in RestPlan.allCases {
+                XCTAssertEqual(RestRoutine.single(plan, minutes: minutes).isValid(for: minutes),
+                               plan.supports(minutes: minutes))
+            }
+        }
+        XCTAssertTrue(routine((.ease, 120), (.view, 60)).isValid(for: 3))
+        XCTAssertTrue(routine((.walk, 180), (.quiet, 60)).isValid(for: 4))
+        XCTAssertTrue(routine((.view, 180), (.quiet, 1620)).isValid(for: 30))
+        XCTAssertTrue(routine((.ease, 120), (.view, 180), (.quiet, 1500)).isValid(for: 30))
+        let invalid: [(Int, RestRoutine)] = [
+            (5, routine()),
+            (5, routine((.quiet, 240))),
+            (5, routine((.ease, Int.max), (.quiet, Int.max))),
+            (5, routine((.ease, 90), (.quiet, 210))),
+            (5, routine((.ease, 0), (.quiet, 300))),
+            (5, routine((.view, -60), (.quiet, 360))),
+            (4, routine((.ease, 60), (.view, 180))),
+            (5, routine((.ease, 180), (.quiet, 120))),
+            (5, routine((.view, 240), (.quiet, 60))),
+            (5, routine((.walk, 120), (.quiet, 180))),
+            (7, routine((.walk, 360), (.quiet, 60))),
+            (5, routine((.guide, 180), (.quiet, 120))),
+            (5, routine((.timer, 180), (.quiet, 120))),
+            (5, routine((.view, 60), (.ease, 60), (.quiet, 180))),
+            (5, routine((.ease, 60), (.view, 60), (.view, 60), (.quiet, 120)))
+        ]
+        for (minutes, schedule) in invalid {
+            XCTAssertFalse(schedule.isValid(for: minutes), "\(schedule)")
+        }
+    }
+
+    func testStartAcceptsOnlyTheReviewedScheduleForCurrentChoices() throws {
+        var draft = RestDraft(minutes: 3)
+        draft.setFeelings([.eyes, .stiff])
+        let checked = routine((.ease, 120), (.view, 60))
+        try draft.acceptSchedule(checked)
+        let rest = try XCTUnwrap(RestSession(draft: draft, plan: .ease, now: start, routine: checked))
+        XCTAssertEqual(try restored(rest).routine, checked)
+        XCTAssertNil(RestSession(draft: draft, plan: .view, now: start, routine: checked))
+        XCTAssertNil(RestSession(draft: draft, plan: .ease, now: start, routine: .single(.ease, minutes: 3)))
+        XCTAssertNil(RestSession(draft: draft, plan: .walk, now: start))
+        draft.excludesView = true
+        XCTAssertNil(RestSession(draft: draft, plan: .ease, now: start, routine: checked))
+    }
+
+    func testSkippingEitherActiveStepAddsJustOneQuietTail() throws {
+        var draft = RestDraft(minutes: 2)
+        draft.setFeelings([.stiff, .eyes])
+        let initial = try XCTUnwrap(RestSession(draft: draft, plan: .ease, now: start))
+        XCTAssertEqual(initial.routine, routine((.ease, 60), (.view, 60)))
+        let skipFirst = start.addingTimeInterval(20)
+        let skipLast = start.addingTimeInterval(80)
+        var first = initial
+        XCTAssertTrue(first.skipStep(0, at: skipFirst))
+        XCTAssertFalse(first.skipStep(0, at: skipFirst))
+        first = try restored(first)
+        XCTAssertEqual(first.phase(at: skipFirst), RestPhase(plan: .view, index: 1, count: 3, secondsRemaining: 60))
+        XCTAssertEqual(first.phase(at: skipLast), RestPhase(plan: .quiet, index: 2, count: 3, secondsRemaining: 40))
+        XCTAssertEqual(first.endAt, initial.endAt)
+
+        var last = initial
+        XCTAssertEqual(last.phase(at: skipLast), RestPhase(plan: .view, index: 1, count: 2, secondsRemaining: 40))
+        XCTAssertTrue(last.skipStep(1, at: skipLast))
+        last = try restored(last)
+        XCTAssertEqual(last.phase(at: skipLast), first.phase(at: skipLast))
+        XCTAssertFalse(last.skipStep(2, at: skipLast))
+        XCTAssertEqual(last.endAt, initial.endAt)
+
+        var both = first
+        let secondTap = start.addingTimeInterval(30)
+        XCTAssertTrue(both.skipStep(1, at: secondTap))
+        both = try restored(both)
+        XCTAssertEqual(both.phase(at: secondTap), RestPhase(plan: .quiet, index: 2, count: 3, secondsRemaining: 90))
+        XCTAssertEqual(both.endAt, initial.endAt)
+        both.extend(at: initial.endAt)
+        XCTAssertEqual(both.phase(at: initial.endAt), RestPhase(plan: .quiet, index: 0, count: 1, secondsRemaining: 60))
+    }
+
+    func testLongWalkSkipMergesIntoExistingQuietTail() throws {
+        let draft = RestDraft(minutes: 30, canLeave: true, wantsWalk: true)
+        var session = try XCTUnwrap(RestSession(draft: draft, plan: .walk, now: start))
+        let tap = start.addingTimeInterval(77)
+        XCTAssertTrue(session.skipStep(0, at: tap))
+        let copy = try restored(session)
+        XCTAssertEqual(copy.phase(at: tap), RestPhase(plan: .quiet, index: 1, count: 2, secondsRemaining: 1723))
+        XCTAssertFalse(copy.phase(at: tap).canSkip)
+        XCTAssertEqual(copy.endAt, start.addingTimeInterval(1800))
+    }
+
+    func testDamagedCombinationCannotExpandIntoItsFirstActivity() throws {
+        let draft = RestDraft(minutes: 2, scene: .library, need: .stiff, note: "回来先检查请求",
+                              isPersonalNote: true, verifiedEyes: true)
+        var session = try XCTUnwrap(RestSession(draft: draft, plan: .ease, now: start))
+        session.card = ReturnCard(nextAction: "先检查请求")
+        let data = try JSONEncoder().encode(session)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let damage: [(String, Any?)] = [
+            ("routine", nil), ("routine", NSNull()), ("plan", "view"),
+            ("skips", ["0": 61]), ("skips", ["1": -1]), ("skips", ["2": 1]),
+            ("routine", ["steps": [["plan": "ease", "seconds": Int.max],
+                                   ["plan": "view", "seconds": Int.max]]])
+        ]
+        for (key, value) in damage {
+            var broken = saved
+            broken[key] = value
+            let copy = try JSONDecoder().decode(RestSession.self, from: JSONSerialization.data(withJSONObject: broken))
+            XCTAssertTrue(copy.isValid)
+            XCTAssertEqual(copy.routine, .single(.quiet, minutes: 2))
+            XCTAssertEqual(copy.endAt, session.endAt)
+            XCTAssertEqual(copy.note, draft.note)
+            XCTAssertEqual(copy.card, session.card)
+            XCTAssertNil(copy.need)
+            XCTAssertFalse(copy.allowsAmbientSound)
+        }
+    }
+
+    func testTruncatedSchedulesDoNotLoseTheCardOrResumeAnUnverifiedActivity() throws {
+        let short = RestDraft(minutes: 2, need: .stiff, verifiedEyes: true)
+        let walk = RestDraft(minutes: 15, canLeave: true, wantsWalk: true)
+        for (draft, plan) in [(short, RestPlan.ease), (walk, .walk)] {
+            var session = try XCTUnwrap(RestSession(draft: draft, plan: plan, now: start))
+            session.note = "回来先检查请求"
+            session.card = ReturnCard(nextAction: "先检查请求")
+            let data = try JSONEncoder().encode(session)
+            var broken = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            if plan == .ease {
+                broken["routine"] = nil
+                broken["skips"] = nil
+            } else {
+                broken["routine"] = ["steps": [["plan": "walk", "seconds": 300]]]
+            }
+            let copy = try JSONDecoder().decode(RestSession.self, from: JSONSerialization.data(withJSONObject: broken))
+            XCTAssertTrue(copy.isValid)
+            XCTAssertEqual(copy.routine, .single(.quiet, minutes: session.minutes))
+            XCTAssertEqual(copy.endAt, session.endAt)
+            XCTAssertEqual(copy.note, session.note)
+            XCTAssertEqual(copy.card, session.card)
+            XCTAssertNil(copy.need)
+        }
+    }
+
     func testSampleGRestoresOriginalMessageThroughBackgroundAndExtension() throws {
         let rawNote = "别开声音。回来核对表格第二列。"
         let draft = RestDraft(minutes: 1, scene: .library, note: rawNote)
@@ -92,6 +291,7 @@ final class RestSessionTests: XCTestCase {
         XCTAssertTrue(session.isValid)
         XCTAssertEqual(session.note, "旧留言")
         XCTAssertEqual(session.need, .tired)
+        XCTAssertFalse(session.allowsAmbientSound)
         XCTAssertEqual(session.remaining(at: Date(timeIntervalSinceReferenceDate: 699999990)), 10)
         let fractional = json.replacingOccurrences(of: "\"minutes\":3", with: "\"minutes\":2.5")
         XCTAssertThrowsError(try JSONDecoder().decode(RestArchive.self, from: Data(fractional.utf8)))

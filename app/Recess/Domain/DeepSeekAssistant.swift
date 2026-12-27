@@ -31,6 +31,11 @@ struct DeepSeekAssistant: RestAssistant {
     }
 
     private struct Response: Decodable {
+        struct Step: Decodable {
+            let plan: RestPlan
+            let minutes: Int
+        }
+
         let plans: [RestPlan]
         let progress: String?
         let nextAction: String?
@@ -39,6 +44,7 @@ struct DeepSeekAssistant: RestAssistant {
         let wantsGuide: Bool?
         let minutes: Int?
         let reasonQuote: String?
+        let schedule: [Step]?
     }
 
     static func makeRequest(_ input: AssistanceRequest) throws -> URLRequest {
@@ -103,17 +109,33 @@ struct DeepSeekAssistant: RestAssistant {
                                      "wantsGuide", "minutes", "reasonQuote"]
         guard http.mimeType == "application/json", data.count <= 65536,
               let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(fields.keys) == expected else { throw Failure.invalidReply }
+              Set(fields.keys) == expected || Set(fields.keys) == expected.union(["schedule"])
+        else { throw Failure.invalidReply }
+        if let raw = fields["schedule"] {
+            guard let steps = raw as? [[String: Any]], (1...3).contains(steps.count),
+                  steps.allSatisfy({ Set($0.keys) == ["plan", "minutes"] })
+            else { throw Failure.invalidReply }
+        }
         let output = try JSONDecoder().decode(Response.self, from: data)
         guard !output.plans.isEmpty, !output.plans.contains(.timer),
               Set(output.plans).count == output.plans.count,
               [output.progress, output.nextAction, output.reasonQuote].compactMap({ $0 })
                 .allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw Failure.invalidReply }
+        let schedule = try output.schedule.map { entries in
+            // Bound each value before converting minutes to seconds. The
+            // reviewed duration may differ from the request after a correction.
+            guard entries.allSatisfy({ RestDraft.localMinutes.contains($0.minutes) }),
+                  entries.first?.plan == output.plans.first else { throw Failure.invalidReply }
+            let routine = RestRoutine(steps: entries.map { RestStep(plan: $0.plan, seconds: $0.minutes * 60) })
+            guard routine.isValid(for: entries.reduce(0) { $0 + $1.minutes }) else { throw Failure.invalidReply }
+            return routine
+        }
         return AssistanceReply(plans: output.plans,
                                card: ReturnCard(progress: output.progress, nextAction: output.nextAction),
                                need: output.need, movement: output.movement, wantsGuide: output.wantsGuide,
-                               minutes: output.minutes, reasonQuote: output.reasonQuote)
+                               minutes: output.minutes, reasonQuote: output.reasonQuote,
+                               schedule: schedule)
     }
 }
 

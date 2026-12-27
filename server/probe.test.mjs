@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { instructionFor } from './contract.mjs';
 import { parseProbeCommand, probeOnce } from './probe.mjs';
 import { createCompletion } from './relay.mjs';
 
@@ -53,13 +54,14 @@ test('interleaved controls alter just rules or examples for identical A/E payloa
     apiKey: 'fixture-only',
     fetchImpl: async (_, { body }, markSent) => {
       markSent(sent.length > 0);
+      assert.equal(JSON.parse(body).max_tokens, 512);
       sent.push(JSON.parse(body).messages);
       return new Response('private-body', { status: 429 });
     },
     onTiming: row => timings.push(row)
   });
-  const commands = ['SEND A 3 R6', 'SEND E 3 RULES', 'SEND A 3', 'SEND E 3 EXAMPLE',
-    'SEND A 3 EXAMPLE', 'SEND E 3', 'SEND A 3 RULES', 'SEND E 3 R6'];
+  const commands = ['SEND A 3 R6', 'SEND E 3 RULES', 'SEND A 3 R7', 'SEND E 3 EXAMPLE',
+    'SEND A 3 EXAMPLE', 'SEND E 3 R7', 'SEND A 3 RULES', 'SEND E 3 R6'];
   const since = Date.now();
   for (const command of commands) {
     assert.equal(await probeOnce(command, run, new AbortController().signal), true);
@@ -73,9 +75,26 @@ test('interleaved controls alter just rules or examples for identical A/E payloa
   assert.deepEqual(example, [baseline[0], both[1]]);
   assert.match(baseline[1], /"plans":\["guide","quiet"\]/);
   assert.match(both[1], /"plans":\["quiet"\].*"movement":"stay".*"wantsGuide":null/);
+  assert.ok(sent.every(([system]) => system.content.includes('八字段') && !system.content.includes('schedule')));
   assert.ok(sent.every(([, user]) => user.content === sent[0][1].content));
   assert.deepEqual(timings.map(t => t.probe.command), commands);
   assert.ok(timings.every(t => t.timeoutMs === 3000 && Date.parse(t.probe.sentAt) >= since &&
     Date.parse(t.probe.sentAt) <= Date.now()));
   assert.doesNotMatch(JSON.stringify(timings), /fixture-only|private-body|接口|电脑|Authorization/);
+});
+
+test('a probe without a historical variant uses the production schedule prompt', async () => {
+  const sent = [];
+  const run = createCompletion({
+    apiKey: 'fixture-only',
+    fetchImpl: async (_, { body }) => {
+      sent.push(JSON.parse(body).messages);
+      return new Response(null, { status: 429 });
+    }
+  });
+  assert.equal(await probeOnce('SEND A 3', run, new AbortController().signal), true);
+  assert.equal(sent.length, 1);
+  const [[system, user]] = sent;
+  assert.equal(system.content, instructionFor(JSON.parse(user.content)));
+  assert.match(system.content, /九字段.*\n[\s\S]*"schedule":\[/u);
 });

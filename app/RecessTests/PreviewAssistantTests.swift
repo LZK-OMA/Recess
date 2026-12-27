@@ -71,6 +71,12 @@ final class PreviewAssistantTests: XCTestCase {
         XCTAssertFalse(interpret("不想听引导，也不能出去走走。").plans.contains(.guide))
         XCTAssertFalse(interpret("不可以走动，不愿意听引导。").plans.contains(.walk))
         XCTAssertFalse(interpret("不可以走动，不愿意听引导。").plans.contains(.guide))
+        for restriction in ["电脑需要照看", "可电脑得有人看着", "我的电脑要照看", "电脑无人照看"] {
+            let restricted = interpret("我可以出去走走，\(restriction)。")
+            XCTAssertEqual(restricted.movement, .stay, restriction)
+            XCTAssertFalse(restricted.plans.contains(.walk), restriction)
+        }
+        XCTAssertEqual(interpret("我可以出去走走。回来检查电脑需要照看的时间。").movement, .walk)
     }
 
     func testExplicitManualRestrictionsSurviveRanking() {
@@ -89,11 +95,62 @@ final class PreviewAssistantTests: XCTestCase {
         XCTAssertFalse(reply.plans.contains(.guide))
     }
 
+    func testNegatedStiffnessDoesNotAddAStretchToEyeRest() {
+        for phrase in ["肩膀并没有发僵", "肩膀没发僵", "肩膀没有觉得发僵", "肩膀不僵硬"] {
+            let reply = interpret("眼睛酸，\(phrase)。", minutes: 5)
+            XCTAssertEqual(reply.card, ReturnCard(), phrase)
+            XCTAssertEqual(reply.routineSignals.stiff, false, phrase)
+            XCTAssertEqual(reply.routineSignals.eyes, true, phrase)
+            XCTAssertNil(reply.need, phrase)
+            XCTAssertEqual(reply.plans.first, .view, phrase)
+        }
+        XCTAssertEqual(interpret("肩膀发僵，眼睛并没有发酸。").routineSignals.eyes, false)
+        XCTAssertEqual(interpret("肩膀原来没发僵，现在肩膀发僵。").routineSignals.stiff, true)
+    }
+
+    func testFutureStudyClauseDoesNotDescribeCurrentNeeds() {
+        for action in ["我打算查眼睛酸的原因", "稍后核对眼睛酸的原因", "待会儿搜索眼睛酸的原因",
+                       "准备研究为什么眼睛酸", "我打算查走动和眼睛酸的关系"] {
+            let reply = interpret("坐久了，\(action)。", minutes: 5)
+            XCTAssertEqual(reply.card, ReturnCard(nextAction: action), action)
+            XCTAssertEqual(reply.routineSignals.stiff, true, action)
+            XCTAssertNil(reply.routineSignals.eyes, action)
+            XCTAssertNil(reply.movement, action)
+        }
+        XCTAssertNil(interpret("坐久了，我打算查眼睛酸的原因。回来再复核。").card)
+        XCTAssertEqual(interpret("我准备原地舒展。").movement, .stay)
+        XCTAssertEqual(interpret("我打算不出去走走了。").movement, .stay)
+    }
+
     func testUncertainOrAmbiguousInputFallsBackToVerbatimNote() {
         XCTAssertNil(interpret("接头暗号是青柠汽水。").card)
         XCTAssertNil(interpret("有 24 条数据吗？").card)
         XCTAssertNil(interpret("写完第 3 题，读到第 21 页。").card)
         XCTAssertNil(interpret("还没写实验记录，回来先看笔记。回来再找老师。").card)
+    }
+
+    func testActivityRefusalsAndReportedSpeechCannotAuthorizeLongSchedules() {
+        for clause in ["眼睛酸但不想看向远处", "眼睛酸，不打算往远处看", "我不方便看远"] {
+            let reply = interpret(clause + "，回来先检查请求。", minutes: 15)
+            XCTAssertTrue(reply.routineSignals.rejectsView, clause)
+            XCTAssertFalse(reply.plans.contains(.view), clause)
+        }
+        for clause in ["可以离座但不打算走动", "同学说可以离座走走", "同学说可以舒展", "室友说可以离座散步"] {
+            let reply = interpret(clause + "，回来核对表格。", minutes: 15)
+            XCTAssertNotEqual(reply.movement, .walk, clause)
+            XCTAssertFalse(reply.plans.contains(.walk), clause)
+            XCTAssertFalse(reply.plans.contains(.ease), clause)
+        }
+        XCTAssertEqual(interpret("我可以离座，想出去走走。", minutes: 15).plans.first, .walk)
+    }
+
+    func testSpokenDurationsRequireUnambiguousWholeBreakMinutes() {
+        for phrase in ["只剩半分钟", "只剩两分钟半，不能离座", "改成 2 分钟 30 秒", "只休息三分钟又十秒"] {
+            XCTAssertEqual(PreviewAssistant.requestedDuration(in: phrase), .invalid, phrase)
+        }
+        XCTAssertEqual(PreviewAssistant.requestedDuration(in: "回来先看两分钟半的视频。"), .unspecified)
+        XCTAssertEqual(PreviewAssistant.requestedDuration(in: "改成二十七分钟。"), .minutes(27))
+        XCTAssertEqual(PreviewAssistant.requestedDuration(in: "我想休息三十分钟。"), .minutes(30))
     }
 
     func testExplicitWholeMinutesAndManualSelection() {
