@@ -1,19 +1,11 @@
-# Recess R15 · 开发与维护
+# Recess · 开发与维护
 
 <a id="current"></a>
-<a id="r15"></a>
-## 稳定版本
+## 运行项目
 
-[R15 稳定标签](https://github.com/LZK-OMA/Recess/tree/r15-stable)包含本轮整理后的说明，应用代码与 [e036777](https://github.com/LZK-OMA/Recess/commit/e036777b288c6312fa72f51ae27b0854786a99db) 一致。R15 是交付轮次，[v1.3](PRD-v1.3.md) 是产品需求版本。Xcode 工程的应用版本仍为 `0.1.0`，构建号为 `1`。
+克隆仓库或解压项目后，使用 Xcode 16 或更高版本打开 [Recess.xcodeproj](../app/Recess.xcodeproj/)。选择 Recess 共享方案、普通 Debug 和 iPhone 16 Pro 模拟器（iOS 18 或更高版本），按 ⌘R 运行。无需启动代理。
 
-首次运行见[项目首页](../README.md)。若需单独下载稳定版，在 Mac 上选择存放项目的位置，执行以下命令。Git 会新建一个 `Recess-R15` 目录。
-
-```sh
-git clone --branch r15-stable --single-branch https://github.com/LZK-OMA/Recess.git Recess-R15
-open Recess-R15/app/Recess.xcodeproj
-```
-
-按标签克隆后会停在该版本。演示时选择 **Recess** 共享方案、普通 Debug、iPhone 16 Pro 模拟器，按 ⌘R。可先离线完成[快速验收](TEST-v1.3.md#quick)。在这份副本中使用真实 AI 时，按[配置说明](DEEPSEEK.md#current)单独准备 `Recess-R15/api.md`。
+可以先做[离线复测](TEST.md#quick)。要体验在线建议，请按[配置说明](DEEPSEEK.md#current)在仓库根目录自行创建 `api.md`，填入自己的同济平台 API Key。
 
 ## 工程结构
 
@@ -23,13 +15,13 @@ open Recess-R15/app/Recess.xcodeproj
 | [业务逻辑](../app/Recess/Domain/) | [RestViewModel](../app/Recess/Domain/RestViewModel.swift) 串联状态与操作。RestDraft、RestRoutine、RestSession 分别处理输入、分段和计时。RestArchive 保存本轮快照及可选反馈 |
 | [同济直连](../app/Recess/Domain/TongjiAssistant.swift) · [回复核验](../app/Recess/Domain/Assistance.swift) | 使用 URLSession 和 Swift 并发。确认后才发送，等待期间可直接开始[本机方案](../app/Recess/Domain/LocalFallback.swift)，过期回复失效 |
 | [到点提醒](../app/Recess/Services/BreakReminders.swift) · [语音输入](../app/Recess/Features/VoiceInputSession.swift) · [音频控制](../app/Recess/Features/GuideControls.swift) | 检查系统授权、设备能力、耳机路由及前后台切换。计时按截止时间恢复 |
-| [通用样式](../app/Recess/DesignSystem/) · [插画](Design/Recess-D-v1.3/Artwork.md) · [环境音](../app/Recess/Ambience/) | SwiftUI 独立绘制按钮、文字和计时器。三段环境音由 Sound 生成，在本机处理过循环衔接与音量 |
-| [单元测试](../app/RecessTests/) · [界面测试](../app/RecessUITests/) · [测试脚本](../server/) | SwiftPM 覆盖核心逻辑，Xcode 运行 iOS 测试。server 目录保留回环服务、日志工具和旧版代理实验，普通 App 直接连接同济平台 |
+| [通用样式](../app/Recess/DesignSystem/) · [插画](Design/UI/Artwork.md) · [环境音](../app/Recess/Ambience/) | SwiftUI 独立绘制按钮、文字和计时器。作者利用 AI 生成三段环境音，在本机处理过循环衔接与音量 |
+| [单元测试](../app/RecessTests/) · [界面测试](../app/RecessUITests/) · [测试脚本](../server/) | SwiftPM 覆盖核心逻辑，Xcode 运行 iOS 测试。server 目录供回环测试和日志分析使用，日常运行时 App 直接连接同济平台 |
 
 <a id="tests"></a>
 ## 选择测试范围
 
-下列命令均从仓库根目录执行。仅复查界面和主要操作时参考[快速验收](TEST-v1.3.md#quick)。表内项数按 R15 脚本的选择范围计算，实际完成情况见[验收记录](TEST-v1.3.md)。
+下列命令均从仓库根目录执行。仅复查界面和主要操作时参考[快速验收](TEST.md#quick)。表内项数按脚本的选择范围计算，实际完成情况见[验收记录](TEST.md)。
 
 | 目标 | 命令 | 条件与范围 |
 | --- | --- | --- |
@@ -57,7 +49,7 @@ Mac 脚本需要 Xcode 16+、iOS 18+ 的 iPhone 16 Pro 模拟器和 Node.js 22+�
 ```sh
 xcrun simctl list devices booted
 UDID='替换为专用模拟器的完整 UDID'
-OUT=$(mktemp -d "${TMPDIR:-/tmp}/Recess-R15.XXXXXX")
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/Recess.XXXXXX")
 node server/test-b01.mjs "$UDID" natural "$OUT"
 # 核对第一轮后点「继续学习」，退出测试进程，清除上一轮通知再执行下一行
 node server/test-b01.mjs "$UDID" early "$OUT"
@@ -69,7 +61,3 @@ node server/test-b01.mjs "$UDID" early "$OUT"
 | --- | --- |
 | 自然到点 | 开启提醒并允许通知。选图书馆、2 分钟、「眼睛酸」和「坐久了」，便签用「回来核对第 8 页」。切到后台，第 70 秒脚本激活 App，应在第二段且剩约 50 秒。按提示再次回主屏。到点后仅一条「休息时间到了」，不含留言 |
 | 提前结束 | 选 1 分钟，等提示点「提前结束」，在结束页停留至截图后退到主屏。跨过原截止时间，核对撤销请求和通知中心，应无本轮新增提醒 |
-
-## 历史资料
-
-调研与设计原稿见[选题资料](Research/README.md)和[设计稿](Design/Recess-D-v1.3/README.md)。需要追溯旧版时，可直接打开文档整理前的[产品需求 v1.2](https://github.com/LZK-OMA/Recess/blob/e036777b288c6312fa72f51ae27b0854786a99db/docs/PRD.md)、[开发记录](https://github.com/LZK-OMA/Recess/blob/e036777b288c6312fa72f51ae27b0854786a99db/docs/HANDOFF.md)和[历轮验证结果](https://github.com/LZK-OMA/Recess/blob/e036777b288c6312fa72f51ae27b0854786a99db/docs/TEST-v1.3.md)。

@@ -1,4 +1,4 @@
-# Recess R15 · AI 配置与排查
+# Recess · AI 配置与排查
 
 <a id="current"></a>
 ## 启用 AI
@@ -45,4 +45,4 @@
 
 ## 开发测试
 
-「本机规则模拟」适合离线演示。`bash server/test-demo.sh` 使用隔离测试和本机回环服务，不验证真实模型权限。出现「本机模拟服务」标识时，请切回普通 Debug 并按 ⌘R 后再演示直连。[旧版代理实验记录](https://github.com/LZK-OMA/Recess/blob/e036777b288c6312fa72f51ae27b0854786a99db/docs/DEEPSEEK.md)仅供追溯。
+「本机规则模拟」适合离线演示。`bash server/test-demo.sh` 使用隔离测试和本机回环服务，不验证真实模型权限。出现「本机模拟服务」标识时，请切回普通 Debug 并按 ⌘R 后再演示直连。
