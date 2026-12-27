@@ -33,6 +33,11 @@
 
 上表链接到实现和测试用例。已完成的模拟器验收、真实 AI 试用和仍需设备验证的项目见 [R15 验收记录](docs/TEST-v1.3.md)。
 
+> [!NOTE]
+> **无需 API Key 即可运行 Recess。** 计时、本机休息方案和手动记录学习进度都可以离线使用。
+>
+> 「让 AI 帮我选」使用同济大学人工智能服务平台的 DeepSeek 模型。仓库不包含密钥，使用此功能需自备同济平台的 API Key。详见[配置 AI（可选）](#ai-setup)。
+
 ## 在 Mac 上运行
 
 1. 用 **Xcode 16 或更高版本**打开 [app/Recess.xcodeproj](app/Recess.xcodeproj/)，选共享方案 **Recess** 和 **iPhone 16 Pro** 模拟器，使用 iOS 18 或更高版本。
