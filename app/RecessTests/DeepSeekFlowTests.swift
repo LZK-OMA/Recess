@@ -11,6 +11,8 @@ final class DeepSeekFlowTests: XCTestCase {
     private let sample = RestDraft(minutes: 5, scene: .classroom,
                                    note: "坐久了有点僵，能出去走两步。回来接着看教材第 42 页图 3 下面那段。")
     private let readingCard = ReturnCard(progress: "已核对第 41 页的批注", nextAction: "从第 42 页图 3 下方继续读")
+    private let loginNote = "盯着屏幕坐了两个小时，眼睛酸，肩膀也有点僵。想走走，可电脑没人看。在座位上活动一下也行。登录页面写好了，回来继续调试登录接口。"
+    private let loginCard = ReturnCard(progress: "登录页面写好了", nextAction: "继续调试登录接口")
 
     override func tearDownWithError() throws {
         if FileManager.default.fileExists(atPath: directory.path) {
@@ -950,6 +952,171 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertEqual(calls.count, 2)
     }
 
+    // V06 starts with a reviewed card. Calling editCard here would exercise
+    // the separate manual-override path and hide a lost automatic card.
+    @MainActor
+    private func prepareLoginCorrection(_ model: RestViewModel) async throws -> UUID {
+        model.draft = RestDraft(minutes: 5, scene: .library, note: loginNote)
+        try await submitDraft(model)
+        XCTAssertEqual(model.routine, .shouldersAndEyes)
+        XCTAssertEqual(model.returnCard, loginCard)
+        XCTAssertNil(try store.read().session)
+        model.correct("我不想动了，只想安静坐着")
+        return try XCTUnwrap(model.consent?.id)
+    }
+
+    @MainActor
+    private func checkLoginRest(_ model: RestViewModel, plan: RestPlan = .quiet) throws {
+        XCTAssertFalse(model.preparing || model.isPreview)
+        XCTAssertEqual(model.returnCard, loginCard)
+        if model.page == .confirm {
+            XCTAssertEqual(model.routine, .single(.quiet, minutes: 5))
+            XCTAssertFalse(model.conditions.wantsGuide || model.conditions.canLeave)
+            XCTAssertFalse(model.canSwap)
+            model.start()
+        }
+        XCTAssertEqual(model.page, .resting)
+        XCTAssertEqual(model.session?.plan, plan)
+        XCTAssertEqual(model.session?.minutes, 5)
+        XCTAssertEqual(model.session?.note, loginNote)
+        XCTAssertEqual(model.session?.card, loginCard)
+        XCTAssertEqual(model.session?.allowsAmbientSound, false)
+        let reopened = RestViewModel(store: store)
+        XCTAssertEqual(reopened.session, model.session)
+        reopened.finishEarly()
+        XCTAssertEqual(reopened.page, .result)
+        XCTAssertEqual(reopened.returnCard, loginCard)
+        XCTAssertEqual(RestViewModel(store: store).returnCard, loginCard)
+        reopened.leave()
+        XCTAssertNil(try store.read().session)
+    }
+
+    @MainActor
+    func testVerifiedCardSurvivesRejectedOrFailedCorrectionThroughRelaunch() async throws {
+        let conflict = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: "错误的新任务"),
+                                       need: .quiet, movement: .stay, wantsGuide: true)
+        let missing = AssistanceReply(plans: [.quiet], card: loginCard, need: .quiet, movement: .stay)
+        let cases: [(Result<AssistanceReply, Error>, String)] = [
+            (.success(conflict), "rejected.soundMismatch"),
+            (.success(missing), "rejected.soundMismatch"),
+            (.failure(DeepSeekAssistant.Failure.relayTimeout), "relayTimeout"),
+            (.failure(DeepSeekAssistant.Failure.unavailable), "relayFailure"),
+            (.failure(URLError(.cannotConnectToHost)), "transportFailure")
+        ]
+        for (result, code) in cases {
+            let spy = RecordingCloud(correction: result)
+            let model = RestViewModel(store: store, cloud: spy)
+            let id = try await prepareLoginCorrection(model)
+            model.sendOnce(id)
+            try await settle(model)
+            #if DEBUG
+            XCTAssertEqual(model.lastReviewCode, code)
+            #endif
+            XCTAssertEqual(model.page, .confirm)
+            let notice = try XCTUnwrap(model.previewNotice)
+            XCTAssertFalse(notice.contains("Mac"))
+            if code != "relayTimeout" { XCTAssertTrue(notice.contains("返回卡已保留")) }
+            let calls = await spy.calls
+            XCTAssertEqual(calls.count, 2)
+            try checkLoginRest(model)
+        }
+    }
+
+    @MainActor
+    func testVerifiedCardSurvivesLocalChoiceSkipTimeoutAndDirectStartDuringCorrection() async throws {
+        enum Action: CaseIterable { case local, skip, timeout, start, timer }
+        for action in Action.allCases {
+            let spy = RecordingCloud()
+            let timeout: Duration = action == .timeout ? .milliseconds(250) : .seconds(3)
+            let model = RestViewModel(store: store, cloud: spy, timeout: timeout)
+            let id = try await prepareLoginCorrection(model)
+            if action != .local {
+                await spy.pauseNextCall()
+                model.sendOnce(id)
+                try await spy.waitUntilPaused()
+                XCTAssertEqual(model.returnCard, loginCard)
+            }
+            switch action {
+            case .local:
+                model.stayLocal(id)
+                model.sendOnce(id)
+            case .skip: model.keepOriginal()
+            case .timeout: try await settle(model)
+            case .start, .timer: model.start(timerOnly: action == .timer)
+            }
+            XCTAssertEqual(model.page, action == .start || action == .timer ? .resting : .confirm)
+            if action != .local {
+                let active = model.session
+                await spy.finish()
+                try await Task.sleep(for: .milliseconds(20))
+                XCTAssertEqual(model.session, active)
+                #if DEBUG
+                XCTAssertEqual(model.lastReviewCode, action == .timeout ? "clientDeadline" : nil)
+                #endif
+            }
+            let calls = await spy.calls
+            XCTAssertEqual(calls.count, action == .local ? 1 : 2)
+            try checkLoginRest(model, plan: action == .timer ? .timer : .quiet)
+        }
+    }
+
+    @MainActor
+    func testVerifiedCardFollowsLocalPlanUntilNotePurposeChanges() async throws {
+        let model = RestViewModel(store: store, cloud: RecordingCloud())
+        _ = try await prepareLoginCorrection(model)
+        model.dismissConsent()
+        model.keepOriginal()
+        XCTAssertEqual(model.plan, .quiet)
+        XCTAssertEqual(model.returnCard, loginCard)
+        model.changeConditions()
+        model.chooseMinutes(10)
+        XCTAssertEqual(model.returnCard, loginCard)
+        model.setPersonalNote(true)
+        XCTAssertNil(model.returnCard)
+        model.setPersonalNote(false)
+        XCTAssertNil(model.returnCard)
+        XCTAssertEqual(model.draft.note, loginNote)
+
+        // Manually clearing the card after a fallback must not leave a
+        // stale "card retained" notice or restore it on another review.
+        let retry = RestViewModel(store: store, cloud: RecordingCloud(correction: .failure(URLError(.notConnectedToInternet))))
+        let id = try await prepareLoginCorrection(retry)
+        retry.sendOnce(id)
+        try await settle(retry)
+        XCTAssertTrue(try XCTUnwrap(retry.previewNotice).contains("返回卡已保留"))
+        retry.editCard(ReturnCard())
+        XCTAssertNil(retry.previewNotice)
+        retry.changeConditions()
+        try await submitDraft(retry)
+        XCTAssertNil(retry.returnCard)
+        XCTAssertEqual(retry.draft.note, loginNote)
+    }
+
+    @MainActor
+    func testVerifiedCardCannotReturnAfterDeletingOrReplacingNoteDuringCorrection() async throws {
+        for replacement in ["", "回来检查目录。"] {
+            let spy = RecordingCloud()
+            let model = RestViewModel(store: store, cloud: spy)
+            let id = try await prepareLoginCorrection(model)
+            await spy.pauseNextCall()
+            model.sendOnce(id)
+            try await spy.waitUntilPaused()
+            model.editNote(replacement)
+            XCTAssertFalse(model.preparing)
+            XCTAssertNil(model.returnCard)
+            await spy.finish()
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertFalse(model.isPreview)
+            XCTAssertNil(model.returnCard)
+            model.start()
+            XCTAssertEqual(model.session?.note, replacement)
+            XCTAssertNil(try store.read().session?.card)
+            model.finishEarly()
+            XCTAssertNil(model.returnCard)
+            model.leave()
+        }
+    }
+
     @MainActor
     func testSkippingCorrectionKeepsBothManualFieldsAndSilenceDespiteLateSuccess() async throws {
         let note = "我戴着耳机，想听一段放松引导。刚写好报告标题。"
@@ -1131,7 +1298,9 @@ final class DeepSeekFlowTests: XCTestCase {
         model.requestDeepSeek()
         model.sendOnce(try XCTUnwrap(model.consent?.id))
         try await settle(model)
-        XCTAssertNotNil(model.previewNotice)
+        let notice = try XCTUnwrap(model.previewNotice)
+        XCTAssertTrue(notice.contains("手动整理返回卡"))
+        XCTAssertFalse(notice.contains("Mac"))
         XCTAssertFalse(model.usingDeepSeek)
         model.refresh()
         completeRest(model, minutes: 5, note: sample.note)

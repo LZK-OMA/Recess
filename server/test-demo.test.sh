@@ -28,6 +28,7 @@ cat >"$work/node" <<'STUB'
 #!/bin/bash
 [[ $* == 'server/fixture.mjs --delays' ]] || exit 2
 for ms in $delays; do echo "[fixture] delayMs=$ms"; done
+for review in $reviews; do echo "[fixture] review=$review"; done
 echo 'http://127.0.0.1:18787/v1/rest'
 exec sleep 20
 STUB
@@ -51,22 +52,31 @@ run_case() {
         grep -q '本机测试记录' "$TMPDIR"/Recess-demo.*/fallback.log
         grep -q '127.0.0.1:18787' "$TMPDIR"/Recess-fallback.*/fixture.log
         grep -q 'RECESS_FIXTURE.*testFixtureSlowInitialFallback.*testFixtureSlowCorrectionKeepsManualCard' "$TMPDIR/calls"
+        grep -q 'testFixtureRejectedQuietCorrectionKeepsVerifiedCard.*testFixtureInvalidFirstPlanRetainsOnlyOriginal' "$TMPDIR/calls"
     fi
     echo "ok $name  $summary"
 }
 
 four='5000 2800 0 8000'
+export reviews='v06-initial v06-correction s15-invalid'
 run_case default 0 'ordinary=0 fallback=0' pass 0 "$four"
 grep -q 'testOutOfRangeOrFractionalTimeCannotReuseTheDefault' "$TMPDIR/calls"
 grep -q 'testCancelledConsentKeepsBothManualFieldsOfflineUntilResume' "$TMPDIR/calls"
 grep -q 'RecessUITests/RecessUITests ' "$TMPDIR/calls"
 run_case focused 65 'ordinary=65 fallback=0' fail 0 "$four" --focused
 ordinary=$(head -n 1 "$TMPDIR/calls")
-[[ $(printf '%s\n' "$ordinary" | grep -o -- '-only-testing:' | wc -l) -eq 4 ]]
+[[ $(printf '%s\n' "$ordinary" | grep -o -- '-only-testing:' | wc -l) -eq 11 ]]
 [[ $ordinary == *testOutOfRangeOrFractionalTimeCannotReuseTheDefault* ]]
 [[ $ordinary == *testCancelledConsentKeepsBothManualFieldsOfflineUntilResume* ]]
 [[ $ordinary == *testLargeTextConsentCancellationAndManualCard* ]]
 [[ $ordinary == *testManualReturnCardShowsNextActionAndPreservesOriginalNote* ]]
+[[ $ordinary == *testLocalPreviewBuildsThreeStepsAndQuietCorrectionKeepsStudyCard* ]]
+[[ $ordinary == *testVerifiedCardSurvivesRejectedOrFailedCorrectionThroughRelaunch* ]]
+[[ $ordinary == *testVerifiedCardSurvivesLocalChoiceSkipTimeoutAndDirectStartDuringCorrection* ]]
+[[ $ordinary == *testVerifiedCardFollowsLocalPlanUntilNotePurposeChanges* ]]
+[[ $ordinary == *testVerifiedCardCannotReturnAfterDeletingOrReplacingNoteDuringCorrection* ]]
+[[ $ordinary == *testQuietCorrectionRequiresAnExplicitSoundVetoAndPreservesBothFields* ]]
+[[ $ordinary == *testSeatedFifteenMinuteCombinationKeepsTheReportCardAndRejectsInvalidCandidates* ]]
 run_case build 65 'ordinary=65 fallback=skipped' build 0 "$four"
 run_case interrupt 130 'ordinary=130 fallback=skipped' interrupt 0 "$four"
 run_case fixture 65 'ordinary=0 fallback=65' pass 65 "$four"
@@ -74,3 +84,5 @@ run_case both 65 'ordinary=65 fallback=70' fail 70 '5000'
 run_case missing 1 'ordinary=0 fallback=1' pass 0 '5000 2800 0'
 run_case duplicate 1 'ordinary=0 fallback=1' pass 0 '5000 2800 0 0'
 run_case extra 1 'ordinary=0 fallback=1' pass 0 "$four 123"
+reviews='v06-initial v06-correction' run_case missing_review 1 'ordinary=0 fallback=1' pass 0 "$four"
+reviews='v06-initial v06-initial s15-invalid' run_case duplicate_review 1 'ordinary=0 fallback=1' pass 0 "$four"

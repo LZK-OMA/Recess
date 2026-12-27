@@ -1,6 +1,6 @@
 # Recess · DeepSeek 模拟器联调
 
-**v1.3 联调。** [综合测试报告](TEST-v1.3.md)记录同济平台 37 次真实请求及最终 12 个样本的 App 复核结果。Mac 模拟器先执行 `bash server/test-demo.sh` 完成无密钥验收，详见[开发交接](HANDOFF.md#r11-recheck)。下文第六轮和第七轮均为历史数据。
+**v1.3 联调。** [综合测试报告](TEST-v1.3.md)分别记录 R12 的 15 次真实生成、R13 本地验证和更早的 Windows 开发轮。Mac 模拟器先执行 `bash server/test-demo.sh --focused` 完成无密钥定向验收，详见[开发交接](HANDOFF.md#r13)。下文第六轮和第七轮均为历史数据。
 
 ## 1～30 分钟的智能推荐
 
@@ -134,14 +134,16 @@ swiftc -swift-version 5 -D RECESS_FIXTURE app/Recess/Domain/*.swift server/Smoke
 bash server/test-fallback.sh
 ```
 
-[脚本](../server/test-fallback.sh)启动 `node server/fixture.mjs --delays`，只监听 `127.0.0.1:18787`，退出时停止这个进程。仅模拟服务使用 10 秒上限，以便先触发 App 截止。Xcode 以 `DEBUG RECESS_FIXTURE` 构建，串行运行以下两个 UI 测试，授权页缺少模拟服务标记时停止发送。两项都应执行，四种模拟延迟各出现一次。下次真实联调前用普通 Debug 配置重新运行 App。
+[脚本](../server/test-fallback.sh)启动 `node server/fixture.mjs --delays`，只监听 `127.0.0.1:18787`，退出时停止这个进程。仅模拟服务使用 10 秒上限，以便先触发 App 截止。Xcode 以 `DEBUG RECESS_FIXTURE` 构建，串行运行以下四个 UI 测试，授权页缺少模拟服务标记时停止发送。四种模拟延迟和三个校验标记各出现一次，共七个本机请求。下次真实联调前用普通 Debug 配置重新运行 App。
 
 | 用例 | 模拟顺序 | 通过条件 |
 | --- | --- | --- |
 | A 首次 | 3 分钟图书馆，延迟 5 秒 | `clientDeadline`，原位静休、不离座、静音，开始并提前结束后原话仍在 |
 | C 手改与改口 | 课间 5 分钟，延迟 2.8 秒。手改两栏后改成 3 分钟，立即返回。再改为 1 分钟且禁止离座，延迟 8 秒 | 先 `acceptedCard` 附近走走，再 `preservedManual`。最后 `clientDeadline`，1 分钟原位静休，确认页和结束页都有原话及两栏手改内容 |
+| V06 改口 | `v06-initial` 先成功，保持原卡不手改。随后 `v06-correction` 有正确的静休安排，但故意把明确的声音限制填成 null | `rejected.soundMismatch` 与 `sound.missing`，5 分钟原位静休，自动卡和原话保留到重开及结束 |
+| S15 首发 | `s15-invalid` 在候选中混入条件值，故意触发 `plans/unknown` | `relayFailure`，15 分钟原位静休，保留原话，不展示被拒内容整理出的卡片 |
 
-测试记录在脚本打印的临时目录中。保留 `fixture.log` 及 `Fallback.xcresult` 内的截图。回退截图名与测试输出列出 `terminalMs`、`renderMs`（终态到可见，含调度）和 `localVisibleMs`，数据来自 App 内的时钟。两次 `localVisibleMs` 都应 ≤3000。授权页或编辑页遮挡、App 在后台或标题不足一半可见时不记可见。缺测、超时、未执行各自单列。客户端断开时模拟服务会取消等待，忽略取消的迟到回复另由 Swift 单测覆盖。
+测试记录在脚本打印的临时目录中。保留 `fixture.log` 及 `Fallback.xcresult` 内的截图。回退截图名与测试输出列出 `terminalMs`、`renderMs`（终态到可见，含调度）和 `localVisibleMs`，数据来自 App 内的时钟。四次 `localVisibleMs` 都应 ≤3000，仅 A 和 C 的超时要求 `terminalMs ≥ 2900`。授权页或编辑页遮挡、App 在后台或标题不足一半可见时不记可见。缺测、超时、未执行各自单列。客户端断开时模拟服务会取消等待，忽略取消的迟到回复另由 Swift 单测覆盖。
 
 ## 分段耗时与独立实验
 
@@ -215,7 +217,7 @@ node server/summarize.mjs < "$probeLog"
 | `acceptedCard`、`acceptedNoTask`、`preservedManual` | 采纳并显示卡片、采纳无任务、采纳建议且保留用户手改卡。后两种单列，不能计为模型生成了有效学习卡 |
 | `rejected.emptyCard`、`rejected.missingCard` | 双空字段缺乏无任务依据，或缺失卡片 |
 | `rejected.progressMismatch`、`rejected.actionMismatch` | 进度或下一步不完整、两者混淆或不来自原文。只记第一个发现的问题 |
-| `rejected.durationMismatch`、`rejected.needMismatch`、`rejected.movementMismatch`、`rejected.soundMismatch` | 核对时长、状态、离座、声音与改口证据 |
+| `rejected.durationMismatch`、`rejected.needMismatch`、`rejected.movementMismatch`、`rejected.soundMismatch` | 核对时长、状态、离座、声音与改口证据。声音不符时另记 `[Recess.review] sound.missing`（应明确时为 null）或 `sound.conflict`（与本机证据冲突），均只算一次拒绝 |
 | `rejected.invalidPlans`、`rejected.noFeasiblePlan` | 方案列表无效，或没有符合本次条件的候选 |
 | `noChanges`、`unsupportedDuration`、`invalidInput` | 未核实到条件变化、时长不支持或内容过长。部分无效输入在本机拦截，不能据此推断上游调用次数 |
 | `clientDeadline`、`transportTimeout`、`relayTimeout` | App 请求与复核截止（本版 2.9 秒）、URLSession 超时、代理返回 504。以首先到达的事件为准，三者不能重复计数 |

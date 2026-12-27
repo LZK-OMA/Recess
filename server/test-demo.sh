@@ -13,11 +13,18 @@ command -v node >/dev/null || { echo '回环测试需要 Node.js 22+。' >&2; ex
 tests=(
     -only-testing:RecessTests/DeepSeekFlowTests/testOutOfRangeOrFractionalTimeCannotReuseTheDefault
     -only-testing:RecessTests/DeepSeekFlowTests/testCancelledConsentKeepsBothManualFieldsOfflineUntilResume
+    -only-testing:RecessTests/DeepSeekFlowTests/testVerifiedCardSurvivesRejectedOrFailedCorrectionThroughRelaunch
+    -only-testing:RecessTests/DeepSeekFlowTests/testVerifiedCardSurvivesLocalChoiceSkipTimeoutAndDirectStartDuringCorrection
+    -only-testing:RecessTests/DeepSeekFlowTests/testVerifiedCardFollowsLocalPlanUntilNotePurposeChanges
+    -only-testing:RecessTests/DeepSeekFlowTests/testVerifiedCardCannotReturnAfterDeletingOrReplacingNoteDuringCorrection
+    -only-testing:RecessTests/RelayTransportTests/testQuietCorrectionRequiresAnExplicitSoundVetoAndPreservesBothFields
+    -only-testing:RecessTests/RelayTransportTests/testSeatedFifteenMinuteCombinationKeepsTheReportCardAndRejectsInvalidCandidates
 )
 if [[ ${1-} == --focused ]]; then
     tests+=(
         -only-testing:RecessUITests/RecessUITests/testLargeTextConsentCancellationAndManualCard
         -only-testing:RecessUITests/RecessUITests/testManualReturnCardShowsNextActionAndPreservesOriginalNote
+        -only-testing:RecessUITests/RecessUITests/testLocalPreviewBuildsThreeStepsAndQuietCorrectionKeepsStudyCard
     )
 else
     tests+=(

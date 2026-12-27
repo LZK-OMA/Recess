@@ -340,12 +340,14 @@ final class RecessUITests: XCTestCase {
 
     #if DEBUG
     // Exercise the same review and correction screens with the offline parser.
-    // These tests never authorize a provider or consume the four relay fixtures.
+    // These tests never authorize a provider or consume relay fixtures.
     @MainActor
     func testLocalPreviewBuildsThreeStepsAndQuietCorrectionKeepsStudyCard() {
         let app = launchClean()
         selectPreview("本机规则模拟", in: app)
-        enterNote(studyNote, minutes: 5, scene: "图书馆", in: app)
+        chooseMinutes(5, in: app)
+        selectScene("图书馆", in: app)
+        writeNote(studyNote, checkEditor: "V06-长留言", in: app)
         tap("home.preview", in: app)
         assertSteps(["1 分钟，轻轻活动肩膀和手腕", "2 分钟，看看窗外或远处", "2 分钟，舒服地坐一会儿"], in: app)
         XCTAssertTrue(app.staticTexts["5 分钟 · 不离座 · 静音"].exists)
@@ -533,7 +535,7 @@ final class RecessUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["home.greeting.ax5"].exists, "需要使用最大辅助字号")
         assertFirstScreen(["home.start", "home.timer"], in: app)
         attachScreen("Q8-大字号首页", in: app)
-        writeNote(note, above: app.buttons["home.start"], in: app)
+        writeNote(note, above: app.buttons["home.start"], checkEditor: "V10-最大字号留言", in: app)
         tap("home.deepseek", in: app)
         XCTAssertTrue(app.buttons["consent.send"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[note].exists)
@@ -581,6 +583,57 @@ final class RecessUITests: XCTestCase {
 
     #if DEBUG && RECESS_FIXTURE && targetEnvironment(simulator)
     // Requires node server/fixture.mjs --delays. A normal build must never send.
+    @MainActor
+    func testFixtureRejectedQuietCorrectionKeepsVerifiedCard() throws {
+        let app = launchClean()
+        enterNote(studyNote, minutes: 5, scene: "图书馆", in: app)
+        tap("home.deepseek", in: app)
+        sendToFixture(in: app)
+        XCTAssertTrue(app.staticTexts["fixture.acceptedCard"].waitForExistence(timeout: 5))
+        assertSteps(["1 分钟，轻轻活动肩膀和手腕", "2 分钟，看看窗外或远处", "2 分钟，舒服地坐一会儿"], in: app)
+        func checkCard() {
+            XCTAssertTrue(app.staticTexts["继续调试登录接口"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["登录页面写好了"].exists)
+        }
+        checkCard()
+        // Never edit the card. The mock omits the explicit sound veto.
+        submitCorrection("我不想动了，只想安静坐着", in: app)
+        sendToFixture(in: app)
+        let visible = try checkFallback(in: app, minutes: 5, name: "V06-改口拒绝",
+                                        event: "rejected.soundMismatch")
+        checkCard()
+        tap("confirm.start", in: app)
+        assertRest("原位静休", in: app)
+        app.terminate()
+        app.launch()
+        assertRest("原位静休", in: app)
+        tap("resting.finish", in: app)
+        checkCard()
+        assertOriginal(studyNote, in: app)
+        attachScreen("V06-重开结束后保留自动卡和原话", in: app)
+        XCTAssertLessThanOrEqual(visible, 3000)
+    }
+
+    @MainActor
+    func testFixtureInvalidFirstPlanRetainsOnlyOriginal() throws {
+        let app = launchClean()
+        let original = "眼睛酸，肩膀有点僵。想走走，可电脑没人看。刚写好报告，回来检查图表。"
+        enterNote(original, minutes: 15, scene: "自习室", in: app)
+        tap("home.deepseek", in: app)
+        sendToFixture(in: app)
+        let visible = try checkFallback(in: app, minutes: 15, name: "S15-首发拒绝", event: "relayFailure")
+        XCTAssertTrue(app.staticTexts["这次没整理好。可以直接休息，也可以手动整理返回卡。"].exists)
+        XCTAssertTrue(app.staticTexts[original].exists)
+        XCTAssertFalse(app.staticTexts["检查图表"].exists)
+        tap("confirm.start", in: app)
+        assertRest("原位静休", in: app)
+        tap("resting.finish", in: app)
+        XCTAssertTrue(app.staticTexts[original].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["刚写好报告"].exists || app.staticTexts["检查图表"].exists)
+        attachScreen("S15-首发拒绝后保留原话", in: app)
+        XCTAssertLessThanOrEqual(visible, 3000)
+    }
+
     @MainActor
     func testFixtureSlowInitialFallback() throws {
         let app = launchClean()
@@ -1020,7 +1073,7 @@ private extension RecessUITests {
     }
 
     func writeNote(_ note: String, personal: Bool = false, above pinnedAction: XCUIElement? = nil,
-                   in app: XCUIApplication) {
+                   checkEditor: String? = nil, in app: XCUIApplication) {
         let entry = app.buttons[personal ? "home.personal" : "home.toggleNote"]
         tapElement(entry, in: app, above: pinnedAction)
         let editor = app.textViews["home.note"]
@@ -1029,7 +1082,20 @@ private extension RecessUITests {
         XCTAssertEqual(editor.value as? String, note)
         // Hardware-keyboard simulators can omit the accessory toolbar.
         let done = app.buttons["home.done"]
-        if done.waitForExistence(timeout: 2), done.isHittable {
+        let canDismiss = done.waitForExistence(timeout: 2) && done.isHittable
+        if let checkEditor {
+            // A hittable text view can still have its last line behind the
+            // keyboard or the Done bar. Check before scrolling or dismissing.
+            let keyboard = app.keyboards.firstMatch
+            let onscreen = keyboard.exists && keyboard.frame.intersects(app.frame)
+            let bottom = onscreen ? keyboard.frame.minY : app.frame.maxY
+            let limit = canDismiss ? min(bottom, done.frame.minY) : bottom
+            attachScreen(checkEditor + (onscreen ? "-软件键盘" : "-未显示软件键盘"), in: app)
+            XCTAssertTrue(editor.isHittable)
+            XCTAssertGreaterThanOrEqual(editor.frame.minY, app.scrollViews.firstMatch.frame.minY)
+            XCTAssertLessThanOrEqual(editor.frame.maxY, limit, "留言末行被遮挡")
+        }
+        if canDismiss {
             done.tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         }
@@ -1045,8 +1111,9 @@ private extension RecessUITests {
         XCTAssertTrue(app.buttons["consent.send"].waitForNonExistence(timeout: 5))
     }
 
-    func checkFallback(in app: XCUIApplication, minutes: Int, name: String) throws -> Int {
-        let title = app.staticTexts["fixture.clientDeadline.visible"]
+    func checkFallback(in app: XCUIApplication, minutes: Int, name: String,
+                       event: String = "clientDeadline") throws -> Int {
+        let title = app.staticTexts["fixture.\(event).visible"]
         XCTAssertTrue(title.waitForExistence(timeout: 6))
         XCTAssertEqual(title.label, "原位静休")
         XCTAssertTrue(app.staticTexts["\(minutes) 分钟 · 不离座 · 静音"].exists)
@@ -1055,7 +1122,8 @@ private extension RecessUITests {
         XCTAssertEqual(values.count, 2)
         let terminal = try XCTUnwrap(Int(values[0]))
         let visible = try XCTUnwrap(Int(values[1]))
-        XCTAssertGreaterThanOrEqual(terminal, 2900)
+        if event == "clientDeadline" { XCTAssertGreaterThanOrEqual(terminal, 2900) }
+        XCTAssertGreaterThanOrEqual(terminal, 0)
         XCTAssertGreaterThanOrEqual(visible, terminal)
         let timing = "\(name) terminalMs=\(terminal) renderMs=\(visible - terminal) localVisibleMs=\(visible)"
         print(timing)

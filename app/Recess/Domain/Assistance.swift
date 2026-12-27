@@ -62,7 +62,7 @@ enum SuggestionRejection: Error, Equatable {
 
     case invalidPlans, noFeasiblePlan
     case missingCard, emptyCard, progressMismatch(ProgressIssue), actionMismatch(ActionIssue)
-    case durationMismatch, needMismatch, movementMismatch, soundMismatch
+    case durationMismatch, needMismatch, movementMismatch, soundMissing, soundMismatch
 
     #if DEBUG
     var code: String {
@@ -76,7 +76,7 @@ enum SuggestionRejection: Error, Equatable {
         case .durationMismatch: "durationMismatch"
         case .needMismatch: "needMismatch"
         case .movementMismatch: "movementMismatch"
-        case .soundMismatch: "soundMismatch"
+        case .soundMissing, .soundMismatch: "soundMismatch"
         }
     }
     #endif
@@ -127,7 +127,9 @@ struct CheckedSuggestion {
             if isCorrection {
                 guard reply.minutes == evidence.minutes else { throw SuggestionRejection.durationMismatch }
                 guard reply.movement == evidence.movement else { throw SuggestionRejection.movementMismatch }
-                guard reply.wantsGuide == evidence.wantsGuide else { throw SuggestionRejection.soundMismatch }
+                guard reply.wantsGuide == evidence.wantsGuide else {
+                    throw reply.wantsGuide == nil ? SuggestionRejection.soundMissing : .soundMismatch
+                }
                 guard reply.need == evidence.need else { throw SuggestionRejection.needMismatch }
             }
         }

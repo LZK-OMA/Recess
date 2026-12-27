@@ -73,6 +73,10 @@ final class RestViewModel {
         } else if case let .actionMismatch(issue)? = reason {
             lastActionIssue = issue
             print("[Recess.review] action.\(issue.rawValue)")
+        } else if reason == .soundMissing {
+            print("[Recess.review] sound.missing")
+        } else if reason == .soundMismatch {
+            print("[Recess.review] sound.conflict")
         }
         lastReviewCode = code
         print("[Recess.ai] \(code)")
@@ -485,7 +489,10 @@ final class RestViewModel {
         let online = sendingOnline
         do {
             let checked = try result.get()
-            let noTask = checked.card?.isEmpty == true && !hasManualCard
+            // A correction only revises the break. Its reply still has to pass
+            // all checks, but can't replace the card already shown for this note.
+            let card = request.correction == nil ? checked.card : draftCard
+            let noTask = card?.isEmpty == true && !hasManualCard
             record(hasManualCard ? .preservedManual : (noTask ? .acceptedNoTask : .acceptedCard))
             cancelRequest()
             // A note can authorize a suggestion for this review, but cannot
@@ -504,14 +511,14 @@ final class RestViewModel {
             }
             draft = local
             preview = checked
-            if !hasManualCard { draftCard = checked.card }
+            if !hasManualCard { draftCard = card }
             if online && noTask {
                 previewNotice = "没有明确的学习进度或下一步，已保留原话。"
             }
             selectPlan()
         } catch let reason as SuggestionRejection {
             fallback(id: id, event: .rejected, reason: reason,
-                     notice: "未能核实整理结果，已切回本地方案。")
+                     notice: localNotice("没能核实这次的建议。"))
         } catch CorrectionIssue.unsupportedDuration {
             record(.unsupportedDuration)
             reselectDuration(keeping: tightenedDraft(for: request))
@@ -529,14 +536,22 @@ final class RestViewModel {
         } catch let error as URLError where error.code == .timedOut {
             fallback(id: id, event: .transportTimeout, notice: "等待超时，已切回本地方案。")
         } catch is URLError {
-            fallback(id: id, event: .transportFailure, notice: "未连上整理服务，请检查 Mac 上的本地代理。")
+            fallback(id: id, event: .transportFailure, notice: localNotice("暂时连不上整理服务。"))
         } catch DeepSeekAssistant.Failure.unavailable {
-            fallback(id: id, event: .relayFailure, notice: "整理未完成，请在 Mac 代理终端查看失败原因。")
+            fallback(id: id, event: .relayFailure, notice: localNotice("这次没整理好。"))
         } catch {
-            fallback(id: id, event: .decodingFailure, notice: "整理未完成，已切回本地方案。")
+            fallback(id: id, event: .decodingFailure, notice: localNotice("这次没整理好。"))
         }
     }
 
+    private func localNotice(_ message: String) -> String {
+        message + (draftCard?.isEmpty == false
+            ? "返回卡已保留，可以直接休息。"
+            : "可以直接休息，也可以手动整理返回卡。")
+    }
+
+    /// Leave the proposed routine behind, retaining any previously checked
+    /// card. Changing the source text or switching to a personal note clears it.
     func keepOriginal() {
         guard page == .confirm else { return }
         cancelRequest()
@@ -544,7 +559,6 @@ final class RestViewModel {
             draft.minutes = minutes
         }
         preview = nil
-        if !hasManualCard { draftCard = nil }
         previewNotice = nil
         selectPlan()
     }
@@ -581,7 +595,6 @@ final class RestViewModel {
         cancelRequest()
         preview = nil
         previewNotice = nil
-        if !hasManualCard { draftCard = nil }
         page = .home
         selectPlan()
     }
@@ -686,6 +699,8 @@ final class RestViewModel {
     func editCard(_ card: ReturnCard) {
         if page == .confirm && draft.hasNote {
             if preparing { keepOriginal() } else { dismissConsent() }
+            // A saved edit supersedes any notice about the previous card.
+            previewNotice = nil
             hasManualCard = true
             draftCard = card.isEmpty ? nil : card
         } else if page == .result {

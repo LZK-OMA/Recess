@@ -63,11 +63,17 @@ struct HomeView: View {
                     if open { reveal("message", in: scroll) }
                 }
                 .onChange(of: editing) { _, focused in
-                    if focused { reveal("editor", in: scroll) }
+                    if focused { scroll.scrollTo("editor", anchor: .center) }
                 }
-                .onChange(of: proxy.size.height) { old, new in
-                    // Focus can arrive before the software keyboard resizes the viewport.
-                    if editing && new < old { scroll.scrollTo("editor", anchor: .top) }
+                // Focus, the keyboard inset and the first nonempty note can
+                // each change the layout separately. Ignore manual scrolling.
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.visibleRect.height
+                } action: { old, new in
+                    if editing && new < old { scroll.scrollTo("editor", anchor: .center) }
+                }
+                .onChange(of: controlsHeight) {
+                    if editing { scroll.scrollTo("editor", anchor: .center) }
                 }
                 .onChange(of: moreFeelings) { _, open in
                     if open { reveal("feelings", in: scroll) }

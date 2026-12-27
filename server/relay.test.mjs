@@ -366,6 +366,75 @@ test('a seat restriction still permits the shoulder and eye example, an activity
   assert.deepEqual(example('回来查一下久坐和眼睛酸的关系。').plans, ['quiet']);
 });
 
+test('explicit quiet corrections override the prior example without inferring a sound veto from inactivity', () => {
+  const original = { note: '眼睛酸，肩膀有点僵。想走走，可电脑没人看。已写完提纲，回来复核小节。',
+    minutes: 5, need: 'stiff', movement: 'unspecified', sound: 'unspecified' };
+  for (const [correction, movement] of [
+    ['我不想动了，只想安静坐着', 'stay'], ['不想活动。现在只想安静。', 'stay'],
+    ['我只想安静一会儿。', null], ['改成静休吧。', null]
+  ]) {
+    const data = { ...original, correction };
+    const prompt = instructionFor(data);
+    const [, source, response] = prompt.match(/^输入示例 (.+)\n输出示例 (.+)$/mu);
+    const example = JSON.parse(source), output = JSON.parse(response);
+    assert.ok(validInput(example) && validReply(output, example));
+    assert.ok(example.correction.includes(output.reasonQuote));
+    assert.ok(example.note.endsWith(output.progress + '，回来' + output.nextAction + '。'));
+    assert.deepEqual(output.plans, ['quiet']);
+    assert.deepEqual(output.schedule, [step('quiet', example.minutes)]);
+    assert.equal(output.minutes, null);
+    assert.equal(output.need, 'quiet');
+    assert.equal(output.movement, movement);
+    assert.equal(output.wantsGuide, false);
+    assert.ok(!prompt.includes(original.note) && !prompt.includes(correction));
+    for (const variant of ['R6', 'R7', 'EXAMPLE', 'RULES']) {
+      assert.equal(instructionFor(data, variant), instructionFor(original, variant));
+    }
+  }
+  for (const correction of ['我不想动了', '我不想安静坐着', '回来核对只想安静的例句']) {
+    const prompt = instructionFor({ ...original, correction });
+    const output = JSON.parse(prompt.match(/^输出示例 (.+)$/mu)[1]);
+    assert.equal(output.wantsGuide, null);
+  }
+});
+
+test('seated combinations keep the movement restriction out of candidates and reject unknown names unchanged', async t => {
+  const data = { note: '眼睛酸，肩膀有点僵。想走走，可电脑没人看。刚写好报告，回来检查图表。',
+    minutes: 15, scene: 'study', movement: 'unspecified', sound: 'unspecified' };
+  const prompt = instructionFor(data);
+  assert.match(prompt, /stay 只能填 movement/u);
+  const example = JSON.parse(prompt.match(/^输出示例 (.+)$/mu)[1]);
+  assert.equal(example.movement, 'stay');
+  assert.deepEqual(example.plans, ['ease', 'quiet']);
+  assert.deepEqual(example.schedule, [step('ease', 2), step('view', 3), step('quiet', 5)]);
+  assert.equal(instructionFor({ ...data, minutes: 8 }), prompt);
+  const short = instructionFor({ ...data, minutes: 5 });
+  assert.equal(instructionFor({ ...data, minutes: 7 }), short);
+  const [, source, response] = short.match(/^输入示例 (.+)\n输出示例 (.+)$/mu);
+  assert.ok(validReply(JSON.parse(response), JSON.parse(source)));
+  assert.deepEqual(JSON.parse(response).schedule, [step('ease', 1), step('view', 2), step('quiet', 3)]);
+  const candidate = { ...example, progress: '刚写好报告', nextAction: '检查图表', reasonQuote: null,
+    schedule: [step('ease', 2), step('view', 3), step('quiet', 10)] };
+  const events = [];
+  let calls = 0, result = candidate;
+  const url = await setup(t, async () => {
+    calls++;
+    return completion(result);
+  }, { onTiming: event => events.push(event) });
+  assert.deepEqual(await (await post(url, data)).json(), candidate);
+  for (const invalid of ['stay', 'stiff', 'ease+view+quiet', 'provider-private']) {
+    result = { ...candidate, plans: ['ease', invalid] };
+    const response = await post(url, data);
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: 'upstream_failed' });
+    assert.equal(events.at(-1).issue, 'plans');
+    assert.equal(events.at(-1).detail, 'unknown');
+  }
+  assert.equal(calls, 5);
+  assert.equal(events.length, calls);
+  assert.doesNotMatch(JSON.stringify(events), /肩膀|图表|stay|stiff|ease|provider-private/);
+});
+
 test('production examples respect long eye breaks and preserve prior stiffness on a seat-only correction', () => {
   const example = input => {
     const [, original, result] = instructionFor(input).match(/^输入示例 (.+)\n输出示例 (.+)$/mu);

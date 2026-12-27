@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mac only. Keep the mock and the two focused UI tests on the same revision.
+# Mac only. Keep the mock and the focused UI tests on the same revision.
 set -eu
 cd -- "$(dirname -- "$0")/.."
 unset TONGJI_API_KEY DEEPSEEK_API_KEY
@@ -30,21 +30,23 @@ xcodebuild -project app/Recess.xcodeproj -scheme Recess -configuration Debug \
     'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG RECESS_FIXTURE' \
     -parallel-testing-enabled NO -resultBundlePath "$out/Fallback.xcresult" \
     -only-testing:RecessUITests/RecessUITests/testFixtureSlowInitialFallback \
-    -only-testing:RecessUITests/RecessUITests/testFixtureSlowCorrectionKeepsManualCard test || status=$?
+    -only-testing:RecessUITests/RecessUITests/testFixtureSlowCorrectionKeepsManualCard \
+    -only-testing:RecessUITests/RecessUITests/testFixtureRejectedQuietCorrectionKeepsVerifiedCard \
+    -only-testing:RecessUITests/RecessUITests/testFixtureInvalidFirstPlanRetainsOnlyOriginal test || status=$?
 
 # Report missing/duplicate requests even when a UI assertion failed earlier.
 # Preserve the xcodebuild status if both the tests and the counts failed.
 if (( status != 0 )); then
     printf '回环 xcodebuild 退出码 %d。\n' "$status" >&2
 fi
-count=$(grep -c '^\[fixture\] delayMs=' "$out/fixture.log" || true)
-if [[ $count != 4 ]]; then
-    printf '应恰好收到四个本机模拟请求，实收 %s 个。\n' "$count" >&2
+count=$(grep -c '^\[fixture\] ' "$out/fixture.log" || true)
+if [[ $count != 7 ]]; then
+    printf '应收到四个延迟和三个校验请求，实收 %s 个。\n' "$count" >&2
     if (( status == 0 )); then status=1; fi
 fi
-for ms in 5000 2800 0 8000; do
-    if [[ $(grep -Fxc "[fixture] delayMs=$ms" "$out/fixture.log") != 1 ]]; then
-        echo "延迟 $ms ms 的模拟请求应恰好出现一次，请检查测试记录。" >&2
+for marker in delayMs=5000 delayMs=2800 delayMs=0 delayMs=8000 review=v06-initial review=v06-correction review=s15-invalid; do
+    if [[ $(grep -Fxc "[fixture] $marker" "$out/fixture.log") != 1 ]]; then
+        echo "本机模拟请求 $marker 应恰好出现一次，请检查测试记录。" >&2
         if (( status == 0 )); then status=1; fi
     fi
 done

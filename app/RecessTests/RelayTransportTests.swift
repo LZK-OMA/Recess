@@ -143,7 +143,7 @@ final class RelayTransportTests: XCTestCase {
     }
 
     func testRelayExampleUsesVerifiedSplitAndPreservesStudyCard() throws {
-        // Match the production shoulderAndEyes example in server/contract.mjs.
+        // Keep the earlier 1+2+7 allocation valid alongside newer examples.
         let draft = RestDraft(minutes: 10, note: "坐久了，眼睛酸，想原地舒展。刚写好摘要，回来核对目录。",
                               movementChosen: true, soundChosen: true)
         let json = """
@@ -156,6 +156,47 @@ final class RelayTransportTests: XCTestCase {
         XCTAssertEqual(checked.card, ReturnCard(progress: "刚写好摘要", nextAction: "核对目录"))
         XCTAssertEqual(checked.first, .ease)
         XCTAssertEqual(checked.conditions.routine(for: checked.first).steps.map(\.seconds), [60, 120, 420])
+    }
+
+    func testQuietCorrectionRequiresAnExplicitSoundVetoAndPreservesBothFields() throws {
+        let draft = RestDraft(minutes: 5, scene: .library, need: .stiff,
+                              note: "盯着屏幕坐了两个小时，眼睛酸，肩膀也有点僵。想走走，可电脑没人看。在座位上活动一下也行。登录页面写好了，回来继续调试登录接口。")
+        let request = AssistanceRequest(draft: draft, correction: "我不想动了，只想安静坐着")
+        let json = """
+        {"plans":["quiet"],"progress":"登录页面写好了","nextAction":"继续调试登录接口","need":"quiet",
+         "movement":"stay","wantsGuide":false,"minutes":null,"reasonQuote":"只想安静坐着",
+         "schedule":[{"plan":"quiet","minutes":5}]}
+        """
+        var reply = try DeepSeekAssistant.decode(Data(json.utf8), response: response())
+        let checked = try CheckedSuggestion(validating: request, reply: reply, online: true)
+        XCTAssertEqual(checked.card, ReturnCard(progress: "登录页面写好了", nextAction: "继续调试登录接口"))
+        XCTAssertEqual(checked.conditions.offers, [.quiet])
+        XCTAssertTrue(checked.conditions.soundChosen)
+        XCTAssertFalse(checked.conditions.wantsGuide || checked.conditions.canLeave)
+        XCTAssertEqual(checked.conditions.routine(for: checked.first), .single(.quiet, minutes: 5))
+        for flag: Bool? in [nil, true] {
+            reply.wantsGuide = flag
+            XCTAssertThrowsError(try CheckedSuggestion(validating: request, reply: reply, online: true)) {
+                XCTAssertEqual($0 as? SuggestionRejection, flag == nil ? .soundMissing : .soundMismatch)
+            }
+        }
+    }
+
+    func testSeatedFifteenMinuteCombinationKeepsTheReportCardAndRejectsInvalidCandidates() throws {
+        let draft = RestDraft(minutes: 15, scene: .study,
+                              note: "眼睛酸，肩膀有点僵。想走走，可电脑没人看。刚写好报告，回来检查图表。")
+        let json = """
+        {"plans":["ease","quiet"],"progress":"刚写好报告","nextAction":"检查图表","need":"stiff",
+         "movement":"stay","wantsGuide":null,"minutes":null,"reasonQuote":"可电脑没人看",
+         "schedule":[{"plan":"ease","minutes":2},{"plan":"view","minutes":3},{"plan":"quiet","minutes":10}]}
+        """
+        let reply = try DeepSeekAssistant.decode(Data(json.utf8), response: response())
+        let checked = try CheckedSuggestion(validating: AssistanceRequest(draft: draft), reply: reply, online: true)
+        XCTAssertFalse(checked.conditions.canLeave || checked.conditions.wantsGuide)
+        XCTAssertEqual(checked.card, ReturnCard(progress: "刚写好报告", nextAction: "检查图表"))
+        XCTAssertEqual(checked.conditions.routine(for: checked.first).steps.map(\.seconds), [120, 180, 600])
+        let invalid = json.replacingOccurrences(of: #"["ease","quiet"]"#, with: #"["ease","stay"]"#)
+        XCTAssertThrowsError(try DeepSeekAssistant.decode(Data(invalid.utf8), response: response()))
     }
 
     func testWireScheduleUsesWholeMinutesAndCannotSmuggleFieldsOrLongActivities() throws {
