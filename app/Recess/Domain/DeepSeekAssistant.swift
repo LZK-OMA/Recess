@@ -43,7 +43,7 @@ struct DeepSeekAssistant: RestAssistant {
 
     static func makeRequest(_ input: AssistanceRequest) throws -> URLRequest {
         let draft = input.draft
-        guard draft.hasNote, let minutes = draft.minutes, draft.supportsAssistance,
+        guard draft.unverifiedDescription, let minutes = draft.minutes, draft.supportsAssistance,
               input.correction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
         else { throw Failure.invalidInput }
         if let correction = input.correction, PreviewAssistant.requestedDuration(in: correction).needsReselection {

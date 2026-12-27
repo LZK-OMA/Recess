@@ -20,7 +20,7 @@ struct FeedbackHistory: Codable, Equatable {
     var count: Int { groups.values.reduce(0) { $0 + $1.count } }
 
     mutating func record(_ session: RestSession) {
-        guard session.isValid, let scene = session.scene, let need = session.need,
+        guard session.isValid, !session.routine.isCombination, let scene = session.scene, let need = session.need,
               let feedback = session.feedback else { return }
 
         let context = Context(scene: scene, need: need, minutes: session.minutes)
@@ -32,7 +32,7 @@ struct FeedbackHistory: Codable, Equatable {
 
     func preferred(for draft: RestDraft, excludingView: Bool = false) -> RestPlan? {
         let offers = draft.offers.filter { !excludingView || $0 != .view }
-        guard !draft.hasNote, !draft.quietRequested, offers.first != .guide,
+        guard !draft.unverifiedDescription, !draft.quietRequested, offers.first != .guide,
               let scene = draft.scene, let need = draft.contextNeed,
               let minutes = draft.minutes else { return nil }
 

@@ -22,6 +22,7 @@ if [[ ${1-} == --focused ]]; then
 else
     tests+=(
         -only-testing:RecessUITests/RecessUITests
+        -only-testing:RecessTests/RoutineTests
         -only-testing:RecessTests/DeepSeekFlowTests/testDefaultCanBePrefilledButExplicitFiveAndCancellationAreRespected
         -only-testing:RecessTests/DeepSeekFlowTests/testTwoMinuteCorrectionCanStartLocallyWithoutSendingIt
         -only-testing:RecessTests/DeepSeekFlowTests/testUnmappedFeelingsStayLocalOnInitialAndCorrectedRequests

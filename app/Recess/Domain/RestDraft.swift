@@ -8,8 +8,8 @@ enum RestNeed: String, Codable, CaseIterable, Hashable {
     case tired, stiff, mood, quiet
 }
 
-/// UI selections live only in this draft. The archive and relay still use RestNeed.
-enum RestFeeling: String, CaseIterable, Hashable {
+/// A live session can restore its prompt. History and the relay still use RestNeed.
+enum RestFeeling: String, CaseIterable, Hashable, Codable {
     case tired, eyes, stiff, sleepy, upset, mood, stuck, quiet
 
     static let common: [Self] = [.tired, .eyes, .stiff, .sleepy]
@@ -57,6 +57,15 @@ struct RestDraft: Equatable {
     // Keep a text veto separate from the selected state, e.g. stiff but unwilling to stretch.
     var excludesStretch = false
     var usesDefaultDuration = false
+    var isPersonalNote = false
+    // These are local facts only. Neither the checklist nor the derived
+    // routine is part of a model request or response.
+    var excludesView = false
+    var declinedExercise = false
+    var verifiedEyes = false
+    var verifiedStiffness = false
+    var watchingComputer = false
+    var quietOnly = false
     private(set) var feelings: Set<RestFeeling> = []
 
     mutating func setFeelings(_ selection: Set<RestFeeling>) {
@@ -71,10 +80,30 @@ struct RestDraft: Equatable {
     // A model may infer a need from text even when the buttons have no exact
     // match. Never let that inference identify a multi-selection in history.
     var contextNeed: RestNeed? { localOnlyFeelings ? nil : need }
-    var quietRequested: Bool { feelings.contains(.quiet) || need == .quiet }
+    var quietRequested: Bool { quietOnly || feelings.contains(.quiet) || need == .quiet }
+    var unverifiedDescription: Bool { hasNote && !isPersonalNote }
+    var wantsEyeRest: Bool { verifiedEyes || feelings.contains(.eyes) }
+    var wantsStretch: Bool {
+        !excludesStretch && !declinedExercise && (verifiedStiffness || need == .stiff || feelings.contains(.stiff))
+    }
+
+    // A 60-second stretch in a five-minute routine is never a 5-minute
+    // stand-alone stretch. Keep it out of the relay's single-plan offers.
+    var combination: RestRoutine? {
+        guard minutes == 5, !unverifiedDescription, !quietRequested, wantsStretch else { return nil }
+        return wantsEyeRest && !excludesView ? .shouldersAndEyes : .shoulders
+    }
 
     var supportsAssistance: Bool {
         minutes.map(Self.assistantMinutes.contains) ?? false
+    }
+
+    // Never ask the user to consent to audio or walking for a duration
+    // that cannot offer it. Keep any explicit restrictions in place.
+    mutating func limitActivitiesToDuration() {
+        guard let minutes else { return }
+        if !RestPlan.walk.supports(minutes: minutes) { wantsWalk = false }
+        if !RestPlan.guide.supports(minutes: minutes) { wantsGuide = false }
     }
 
     var hasNote: Bool {
@@ -84,18 +113,17 @@ struct RestDraft: Equatable {
     /// 「只计时」单独提供。离线时无法确认原话中的限制，只推荐原位静休。
     var offers: [RestPlan] {
         guard let minutes, Self.localMinutes.contains(minutes) else { return [] }
-        if hasNote { return [.quiet] }
+        if unverifiedDescription || quietRequested { return [.quiet] }
 
         var plans: [RestPlan] = []
-        if !quietRequested {
-            if wantsGuide { plans.append(.guide) }
-            if canLeave && wantsWalk { plans.append(.walk) }
-            if feelings.contains(.eyes) { plans.append(.view) }
-            if (need == .stiff || feelings.contains(.stiff)) && !excludesStretch { plans.append(.ease) }
-            if feelings.contains(.sleepy) && !plans.contains(.view) { plans.append(.view) }
-        }
+        if wantsGuide { plans.append(.guide) }
+        if canLeave && wantsWalk { plans.append(.walk) }
+        if wantsEyeRest { plans.append(.view) }
+        if wantsStretch { plans.append(.ease) }
+        if (feelings.contains(.sleepy) || feelings.contains(.mood) || need == .mood)
+            && !plans.contains(.view) { plans.append(.view) }
         plans.append(.quiet)
         if !plans.contains(.view) { plans.append(.view) }
-        return plans.filter { $0.supports(minutes: minutes) }
+        return plans.filter { $0.supports(minutes: minutes) && (!excludesView || $0 != .view) }
     }
 }

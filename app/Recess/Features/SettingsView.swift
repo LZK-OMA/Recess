@@ -33,7 +33,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.clearHistory")
                     }
                 } footer: {
-                    Text("仅参考同场景、同状态、同计划时长的最近三条反馈。多选或无法对应单个状态的感受不计入历史。关闭即清空。")
+                    Text("仅参考同场景、同状态、同计划时长的最近三条单项反馈。组合休息和多选感受不计入单项历史。关闭即清空。")
                 }
 
                 #if DEBUG
@@ -52,9 +52,9 @@ struct SettingsView: View {
                 #endif
 
                 Section("本机使用") {
-                    Text("默认逐字保留留言，可在确认页或结束页手动整理。")
+                    Text("「给自己留句话」只作本机便签，不改变休息方式。可以在确认页或结束页手动整理。")
                     #if targetEnvironment(simulator)
-                    Text("仅在选择「用 AI 整理」并逐次确认后，才会通过 Mac 本地代理发送本次内容。历史反馈和手改卡片不发送。")
+                    Text("点「让 AI 帮我选」后可输入情况。只有核对并确认本次发送后，才会通过 Mac 本地代理提交。历史反馈和手改卡片不发送。")
                     #endif
                     Text("选择「接着学」或「今天先到这」会清除本机的本次留言。未做选择时，最后一段休息结束 24 小时后失效。")
                 }

@@ -1,6 +1,14 @@
 # Recess · iOS 开发交接
 
-## v1.2 模拟器交付 · 2026-12-27
+## v1.3 · 窗边的五分钟
+
+参照 [PRD v1.3](PRD-v1.3.md) 和[四页效果图](Design/Recess-D-v1.3/README.md)。首页默认选中 5 分钟，一键开始、按感受选方案和「让 AI 帮我选」同屏。纯便签独立于需求描述。分段休息、跳过、恢复和反馈隔离见 [RestRoutine](../app/Recess/Domain/RestRoutine.swift) 与 [RoutineTests](../app/RecessTests/RoutineTests.swift)。插画在 [Window.xcassets](../app/Recess/Window.xcassets/)。
+
+- Windows 与 WSL 已核对资源文件，Swift 6.0.3 的核心测试 Debug 和 Release 各 160 项、Node 测试 53 项、演示脚本的 9 个替身场景均通过。iOS 源文件已在普通、Debug、Debug 加 RECESS_FIXTURE 三种条件下完成语法解析。尚未用 Apple SDK 编译，未调用真实模型。
+- 在 Mac 上用普通 Debug 跑一次 `bash server/test-demo.sh`，保留两个结果包。重点核对普通结果中的 Q1 首页、V06 建议、V05 第三段静休与 V06 结束页截图。跳过会把省下的时间转给静休，自动化截图的剩余时间会不同于设计稿。另核对大字号、后台跨段与到点提醒。只跑 `--focused` 会漏掉新增路径。
+- [离线演示与样本](../README.md#在模拟器里重现四页设计)使用本机规则，适合核对学习卡与组合。真实 AI 仍需单独验证同济代理、每次授权、超时与更正。按 [V01～V10](PRD-v1.3.md#acceptance) 记录实际结果。
+
+## 历史基线 · v1.2 模拟器交付 · 2026-12-27
 
 R9 测试基线为 `ce39c1f`。此次修复基于该提交，保留 [PRD v1.2](PRD.md) 的默认 05:00、自定时长与原有 AI、校验、回退和个性化推荐。**新版返回卡和回环 UI 仍需 Mac 模拟器复测。**
 

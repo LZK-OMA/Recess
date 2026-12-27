@@ -39,9 +39,7 @@ struct PreviewAssistant: RestAssistant {
         // 排序需要完整条件，但改口的回复只携带这次明确提及的字段。
         var selection = request.draft
         selection.note = ""
-        if original.signals.declinesActivity || changes.declinesActivity {
-            selection.excludesStretch = true
-        }
+        selection.applyVerified(changes.routine)
         selection.minutes = correction?.signals.minutes ?? selection.minutes ?? original.signals.minutes
         selection.need = correction?.signals.need ?? selection.need ?? original.signals.need
         if let movement = changes.movement ?? original.signals.movement,
@@ -61,7 +59,8 @@ struct PreviewAssistant: RestAssistant {
             movement: changes.movement,
             wantsGuide: changes.guide,
             minutes: changes.minutes,
-            excludesStretch: selection.excludesStretch
+            excludesStretch: selection.excludesStretch,
+            routineSignals: changes.routine
         )
     }
 }
@@ -249,6 +248,66 @@ extension PreviewAssistant {
     }
 }
 
+/// A narrow set of *local* observations. These come only from non-task
+/// clauses. Nil means no change, not a negative answer.
+struct RoutineSignals: Equatable {
+    var eyes: Bool?
+    var stiff: Bool?
+    var rejectsView = false
+    var rejectsMovement = false
+    var wantsStillness = false
+    var permitsStretch = false
+    var watchingComputer: Bool?
+
+    init(_ text: String = "") {
+        guard !text.isEmpty else { return }
+        for clause in ParsedNote.clauses(in: text) {
+            if clause.mentions("不想看远", "不看远", "看不了远", "看不见远", "看不到远", "不能看远",
+                               "不要看远", "不方便看远", "不想眺望", "没有远景", "没法看远") {
+                rejectsView = true
+            }
+            guard !clause.mentions("如果", "假如", "不确定", "不一定", "没说", "别人", "同学说", "室友说") else { continue }
+            if clause.matches(#"^(但|但是|不过|可|可是|因为)?(我的)?电脑(没人看|没人照看|需要照看|无人看管)(着)?$"#) {
+                watchingComputer = true
+            } else if clause.contains("电脑") {
+                watchingComputer = false
+            }
+            if clause.matches(#"(眼睛?|双眼)(并)?(一点也|一点都|完全|现在|已经|也|都)?(不|没|没有)(太|那么|有点)?(酸|累|疲劳|干涩)|不(需要|想)(歇歇|休息)(眼睛|眼)"#)
+                || clause.matches(#"(不是|没有|不觉得|没觉得)(眼睛?|双眼)(酸|累|疲劳|干涩)"#) {
+                eyes = false
+            } else if clause.matches(#"(眼睛?|双眼)(也|都|现在|好|很|有点|有些|有一点|有点儿|发|又)*(酸|累|疲劳|干涩)|歇歇眼睛|眼睛休息|休息一下眼睛"#) {
+                eyes = true
+            }
+            if clause.matches(#"(没|没有|不是|并非)坐(很|太|多)?久|(不|没|没有)(再|太|觉得|那么)?(僵|肩酸)|不(是|觉得)有点僵"#) {
+                stiff = false
+            } else if clause.matches(#"坐(得|的|了)?(好|很|太)?久|久坐|有点僵|有些僵|僵硬|发僵|肩酸|肩膀(也|都)?(很|有点)?僵"#) {
+                stiff = true
+            }
+            if clause.matches(#"(想|愿意|可以|试试|不妨|想要|试一下|在座位上)(在座位上|原地)?(动一动|活动|舒展|伸展|松松肩)"#)
+                && !clause.mentions("不", "没", "别", "无法") {
+                permitsStretch = true
+                stiff = true
+            }
+            if clause.mentions("只想安静", "只想静", "只想在座位上安静", "安静坐", "静休", "静一静")
+                && !clause.mentions("不想安静", "不想静", "不要静休") {
+                wantsStillness = true
+            }
+        }
+    }
+}
+
+extension RestDraft {
+    mutating func applyVerified(_ signals: RoutineSignals) {
+        if let watching = signals.watchingComputer { watchingComputer = watching }
+        if let eyes = signals.eyes { verifiedEyes = eyes }
+        if let stiff = signals.stiff { verifiedStiffness = stiff }
+        if signals.rejectsView { excludesView = true }
+        if signals.rejectsMovement { excludesStretch = true }
+        else if signals.permitsStretch && !declinedExercise { excludesStretch = false }
+        if signals.wantsStillness { quietOnly = true }
+    }
+}
+
 private struct BreakSignals {
     var movement: MovementIntent?
     var guide: Bool?
@@ -257,8 +316,10 @@ private struct BreakSignals {
     var minutes: Int? { duration.value }
     var isRecognized = false
     var declinesActivity = false
+    var routine: RoutineSignals
 
     init(_ text: String) {
+        routine = RoutineSignals(text)
         let uncertain = text.matches(#"(没(有)?|不是|未)(说|表示|确认)|不确定|不一定|未必|如果|假如"#)
         let permission = text.mentions("能出去", "可以出去", "能离座", "可以离座", "可以走动", "可以散步")
         let walking = text.mentions("走走", "走两步", "走动", "散步", "走一圈", "想走", "转转")
@@ -267,6 +328,7 @@ private struct BreakSignals {
         let refusal = #"(不|别|没法|没有|没打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意?|要)?再?"#
         let activity = #"(原地)?(活动|运动|舒展|伸展|拉伸|动(?=了|啊|吧|弹|一下|一动|身体|肩|手|腿|，|$))"#
         declinesActivity = text.matches(refusal + activity) || text.mentions("不想动", "不想走动")
+        routine.rejectsMovement = declinesActivity
         if declinesActivity || text.matches(refusal + "(走|离座|离开|出去|散步|动)")
             || text.mentions("原地", "没人看", "无人看", "无人照看", "没人照看", "在座位上", "看着电脑") {
             movement = .stay
@@ -284,7 +346,7 @@ private struct BreakSignals {
 
         if declinesActivity || text.mentions("安静", "静休", "静一静") {
             need = .quiet
-        } else if text.mentions("僵", "舒展", "肩酸", "伸展") {
+        } else if routine.stiff == true || (routine.stiff == nil && text.mentions("舒展", "伸展")) {
             need = .stiff
         } else if text.contains("累") && !text.mentions("不累", "没累", "不太累") {
             need = .tired
@@ -294,7 +356,8 @@ private struct BreakSignals {
 
         duration = Self.duration(in: text)
         isRecognized = movement != nil || guide != nil || need != nil || minutes != nil
-            || permission || walking || text.mentions("耳机", "想休息", "想歇")
+            || permission || walking || routine.eyes != nil || routine.stiff != nil || routine.rejectsView
+            || text.mentions("耳机", "想休息", "想歇", "盯着屏幕", "坐了两个小时")
     }
 
     // Require a present, personal request in one clause. Mere equipment,

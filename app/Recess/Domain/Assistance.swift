@@ -34,6 +34,7 @@ struct AssistanceReply: Equatable {
     var reasonQuote: String?
     // Local evidence only. Not a field of the model response.
     var excludesStretch = false
+    var routineSignals = RoutineSignals()
 }
 
 enum MovementIntent: String, Decodable { case stay, walk }
@@ -102,7 +103,7 @@ enum PreviewMode: String, CaseIterable {
 /// The original text is never replaced by the assistant's interpretation.
 /// Only reviewed conditions can be used to expand beyond the offline default.
 struct CheckedSuggestion {
-    let conditions: RestDraft
+    var conditions: RestDraft
     let first: RestPlan
     let card: ReturnCard?
     let differences: [String]
@@ -115,7 +116,7 @@ struct CheckedSuggestion {
 
     init(validating request: AssistanceRequest, reply raw: AssistanceReply, online: Bool) throws {
         var reply = raw
-        guard let duration = request.draft.minutes, request.draft.supportsAssistance
+        guard !request.draft.isPersonalNote, let duration = request.draft.minutes, request.draft.supportsAssistance
         else { throw SuggestionRejection.durationMismatch }
 
         let evidence = PreviewAssistant().interpret(request)
@@ -133,7 +134,8 @@ struct CheckedSuggestion {
             if let minutes = reply.minutes, !RestDraft.assistantMinutes.contains(minutes) {
                 throw CorrectionIssue.unsupportedDuration
             }
-            if reply.minutes == nil, reply.need == nil, reply.movement == nil, reply.wantsGuide == nil {
+            if reply.minutes == nil, reply.need == nil, reply.movement == nil, reply.wantsGuide == nil,
+               evidence.routineSignals == RoutineSignals() {
                 throw CorrectionIssue.noChanges
             }
         }
@@ -202,7 +204,21 @@ struct CheckedSuggestion {
         }
         // Use only these verified options for ranking, never a model-supplied plan list.
         selected.note = ""
+        selected.limitActivitiesToDuration()
         selected.excludesStretch = evidence.excludesStretch
+        selected.applyVerified(evidence.routineSignals)
+        if evidence.routineSignals.rejectsMovement && !evidence.routineSignals.wantsStillness {
+            // "不想动" rules out exercises, not looking out of a window.
+            selected.need = request.draft.need
+        }
+        if evidence.routineSignals.stiff == false && selected.need == .stiff && !selected.feelings.contains(.stiff) {
+            selected.need = nil
+        }
+        if selected.quietOnly {
+            selected.canLeave = false
+            selected.wantsWalk = false
+            selected.wantsGuide = false
+        }
         let offers = selected.offers
         if let supported = reply.plans.first(where: offers.contains) {
             if offers.contains(.guide) {

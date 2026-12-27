@@ -12,7 +12,7 @@ final class RestViewModel {
     private let cloud: any RestAssistant
     private let timeout: Duration
     private var archive = RestArchive()
-    private var excludedView = false
+    private var lastSkip: Date?
     private var preview: CheckedSuggestion?
     private var draftCard: ReturnCard?
     private var hasManualCard = false
@@ -93,9 +93,17 @@ final class RestViewModel {
             if oldValue.note != draft.note {
                 draftCard = nil
                 hasManualCard = false
-                if draft.excludesStretch { draft.excludesStretch = false }
             }
-            if page == .home { selectPlan() }
+            if page == .home || page == .confirm {
+                // Adding a personal reminder cannot undo a manually swapped
+                // recommendation, even when the default would rank higher.
+                var comparison = oldValue
+                comparison.note = draft.note
+                comparison.isPersonalNote = draft.isPersonalNote
+                if draft.isPersonalNote, oldValue.isPersonalNote || !oldValue.hasNote,
+                   comparison == draft, options.contains(plan) { return }
+                selectPlan()
+            }
         }
     }
     var previewMode = PreviewMode.off {
@@ -107,7 +115,7 @@ final class RestViewModel {
     var preparing: Bool { pendingID != nil }
     var isPreview: Bool { preview != nil }
     var usingDeepSeek: Bool { preparing ? sendingOnline : preview?.online == true }
-    var reasonQuote: String? { preview?.first == plan ? preview?.reasonQuote : nil }
+    var reasonQuote: String? { !routine.isCombination && preview?.first == plan ? preview?.reasonQuote : nil }
     var differences: [String] { preview?.differences ?? [] }
     var conditions: RestDraft { preview?.conditions ?? draft }
     var returnCard: ReturnCard? { session == nil ? draftCard : session?.card }
@@ -116,13 +124,21 @@ final class RestViewModel {
     var personalized: Bool { archive.history != nil }
     var historyCount: Int { archive.history?.count ?? 0 }
     private var historyPick: RestPlan? {
-        archive.history?.preferred(for: conditions, excludingView: excludedView)
+        archive.history?.preferred(for: conditions)
     }
-    var matchesHistory: Bool { historyPick == plan }
+    var matchesHistory: Bool { !routine.isCombination && historyPick == plan }
+    var isPersonalNote: Bool { draft.isPersonalNote }
+    var routine: RestRoutine {
+        if let session { return session.extended ? .single(.quiet, minutes: 1) : session.routine }
+        if plan == .ease, let combination = conditions.combination { return combination }
+        return .single(plan, minutes: conditions.minutes ?? 0)
+    }
     var canSwap: Bool { options.count > 1 }
 
     private var options: [RestPlan] {
-        conditions.offers.filter { !excludedView || $0 != .view }
+        var choices = conditions.offers
+        if conditions.combination != nil { choices.append(.ease) }
+        return choices
     }
 
     init(store: RestStore, now: @escaping () -> Date = Date.init,
@@ -149,6 +165,7 @@ final class RestViewModel {
         var updated = draft
         updated.minutes = minutes
         updated.usesDefaultDuration = false
+        updated.limitActivitiesToDuration()
         draft = updated
     }
 
@@ -164,6 +181,60 @@ final class RestViewModel {
         draft.setFeelings([])
     }
 
+    func setPersonalNote(_ value: Bool) {
+        guard page == .home || page == .confirm, isPersonalNote != value else { return }
+        if !hasManualCard { draftCard = nil }
+        draft.isPersonalNote = value
+    }
+
+    /// A local refinement changes the checked schedule, not the verified
+    /// study card. It must not create a second AI request.
+    private func refine(_ change: (inout RestDraft) -> Void) {
+        guard page == .home || page == .confirm, !preparing else { return }
+        dismissConsent()
+        let reviewed = preview
+        var revised = draft
+        change(&revised)
+        draft = revised
+        if var checked = reviewed {
+            change(&checked.conditions)
+            preview = checked
+        }
+        selectPlan()
+    }
+
+    func canAddFeeling(_ feeling: RestFeeling) -> Bool {
+        guard page == .confirm, !preparing, conditions.minutes == 5,
+              !conditions.unverifiedDescription, !conditions.quietRequested,
+              plan != .guide && plan != .walk else { return false }
+        switch feeling {
+        case .stiff: return !conditions.wantsStretch && !conditions.excludesStretch
+        case .eyes: return !conditions.wantsEyeRest && !conditions.excludesView
+        default: return false
+        }
+    }
+
+    func addFeeling(_ feeling: RestFeeling) {
+        guard canAddFeeling(feeling) else { return }
+        refine { selection in
+            let existing = selection.wantsStretch
+            selection.setFeelings(selection.feelings.union([feeling]))
+            if existing && !selection.feelings.contains(.stiff) { selection.verifiedStiffness = true }
+        }
+        if feeling == .eyes, conditions.combination == nil, options.contains(.view) { plan = .view }
+    }
+
+    func chooseQuiet() {
+        refine { selection in
+            selection.setFeelings(selection.feelings.union([.quiet]))
+            selection.canLeave = false
+            selection.wantsWalk = false
+            selection.wantsGuide = false
+            selection.soundChosen = true
+            selection.movementChosen = true
+        }
+    }
+
     func startPendingLocal() {
         guard page == .home, draft.minutes == nil, let minutes = pendingLocalMinutes else { return }
         chooseMinutes(minutes)
@@ -173,11 +244,12 @@ final class RestViewModel {
     func suggest(simulate: Bool = true) {
         guard page == .home, !options.isEmpty else { return }
         dismissConsent()
-        if simulate && draft.hasNote && draft.supportsAssistance && previewMode != .off {
+        if simulate && draft.unverifiedDescription && draft.supportsAssistance && previewMode != .off {
             guard let snapshot = initialSelection(PreviewAssistant.requestedDuration(in: draft.note)) else { return }
-            draft = snapshot
+            let request = AssistanceRequest(draft: snapshot)
+            draft = tightenedDraft(for: request)
             page = .confirm
-            analyze(AssistanceRequest(draft: draft))
+            analyze(request)
         } else {
             page = .confirm
         }
@@ -188,6 +260,7 @@ final class RestViewModel {
         if snapshot.usesDefaultDuration, duration != .unspecified {
             snapshot.minutes = duration.value
             snapshot.usesDefaultDuration = false
+            snapshot.limitActivitiesToDuration()
             guard snapshot.supportsAssistance else {
                 reselectDuration(keeping: snapshot)
                 return nil
@@ -197,7 +270,7 @@ final class RestViewModel {
     }
 
     func requestDeepSeek() {
-        guard page == .home, draft.hasNote, draft.supportsAssistance, previewMode == .off,
+        guard page == .home, draft.unverifiedDescription, draft.supportsAssistance, previewMode == .off,
               consent == nil else { return }
         let duration = PreviewAssistant.requestedDuration(in: draft.note)
         guard let snapshot = initialSelection(duration) else { return }
@@ -210,11 +283,11 @@ final class RestViewModel {
     }
 
     func stayLocal(_ id: UUID) {
-        guard let snapshot = consent, snapshot.id == id else { return }
+        guard !isPersonalNote, let snapshot = consent, snapshot.id == id else { return }
         dismissConsent()
         guard applyLocalLimits(snapshot.request) else { return }
         if page == .home {
-            draft = snapshot.request.draft
+            draft = tightenedDraft(for: snapshot.request)
             suggest(simulate: false)
         } else {
             keepOriginal()
@@ -222,14 +295,14 @@ final class RestViewModel {
     }
 
     func sendOnce(_ id: UUID) {
-        guard let snapshot = consent, snapshot.id == id else { return }
+        guard !isPersonalNote, let snapshot = consent, snapshot.id == id else { return }
         let tapped = ContinuousClock.now
         dismissConsent()
         if snapshot.request.correction == nil {
             // Any draft edit already invalidates consent. Adopt the duration
             // shown on the sheet only after this explicit decision.
             guard page == .home, snapshot.request.draft.supportsAssistance else { return }
-            draft = snapshot.request.draft
+            draft = tightenedDraft(for: snapshot.request)
             selectPlan()
             page = .confirm
         } else {
@@ -243,22 +316,31 @@ final class RestViewModel {
     /// Keep all confirmed restrictions together, even when the requested
     /// duration will need to be replaced. Never grant new permissions here.
     private func tightenedDraft(for request: AssistanceRequest) -> RestDraft {
-        var updated = request.draft
-        guard let correction = request.correction else { return updated }
-        let limits = PreviewAssistant().interpret(AssistanceRequest(draft: RestDraft(note: correction)))
-        if let minutes = limits.minutes {
-            updated.minutes = minutes
-            updated.usesDefaultDuration = false
-        } else if PreviewAssistant.requestedDuration(in: correction) == .invalid {
-            updated.minutes = nil
+        // A correction's request contains the last interpretation. Start
+        // from the user's local settings instead. Only confirmed restrictions
+        // should outlive that interpretation if the text is edited or removed.
+        var updated = request.correction == nil ? request.draft : draft
+        let text = request.correction ?? request.draft.note
+        guard text.utf8.count <= 8192 else { return updated }
+        let limits = PreviewAssistant().interpret(AssistanceRequest(draft: RestDraft(note: text)))
+        if request.correction != nil {
+            if let minutes = limits.minutes {
+                updated.minutes = minutes
+                updated.usesDefaultDuration = false
+            } else if PreviewAssistant.requestedDuration(in: text) == .invalid {
+                updated.minutes = nil
+            }
         }
-        if limits.movement == .stay {
+        updated.limitActivitiesToDuration()
+        if limits.routineSignals.rejectsView { updated.excludesView = true }
+        if limits.routineSignals.wantsStillness { updated.quietOnly = true }
+        if limits.movement == .stay || updated.quietOnly {
             updated.canLeave = false
             updated.wantsWalk = false
             updated.movementChosen = true
             if limits.excludesStretch { updated.excludesStretch = true }
         }
-        if limits.wantsGuide == false {
+        if limits.wantsGuide == false || updated.quietOnly {
             updated.wantsGuide = false
             updated.soundChosen = true
         }
@@ -275,7 +357,7 @@ final class RestViewModel {
         }
         // A local correction with no recognized limits may be a no-op. In
         // that case keep the preview and the user's selection until review.
-        if !keepUnchangedPreview || updated != request.draft { draft = updated }
+        if !keepUnchangedPreview || updated != draft { draft = updated }
         return true
     }
 
@@ -299,6 +381,10 @@ final class RestViewModel {
             plan = explicit
         } else if let preferred = historyPick {
             plan = preferred
+        } else if conditions.combination != nil {
+            plan = .ease
+        } else if conditions.excludesStretch && conditions.wantsEyeRest && choices.contains(.view) {
+            plan = .view
         } else if let first = preview?.first, choices.contains(first) {
             plan = first
         } else {
@@ -396,13 +482,21 @@ final class RestViewModel {
             let noTask = checked.card?.isEmpty == true && !hasManualCard
             record(hasManualCard ? .preservedManual : (noTask ? .acceptedNoTask : .acceptedCard))
             cancelRequest()
-            // Keep corrections even if the note is deleted or the user returns
-            // to the controls. Do not copy the note-free working draft as-is.
-            if request.correction != nil {
-                var updated = checked.conditions
-                updated.note = draft.note
-                draft = updated
+            // A note can authorize a suggestion for this review, but cannot
+            // silently opt the local draft into moving, sound or new feelings.
+            var local = draft
+            local.excludesView = checked.conditions.excludesView
+            local.excludesStretch = checked.conditions.excludesStretch
+            if !checked.conditions.canLeave && local.canLeave {
+                local.canLeave = false
+                local.wantsWalk = false
+                local.movementChosen = true
             }
+            if !checked.conditions.wantsGuide && local.wantsGuide {
+                local.wantsGuide = false
+                local.soundChosen = true
+            }
+            draft = local
             preview = checked
             if !hasManualCard { draftCard = checked.card }
             if online && noTask {
@@ -417,11 +511,11 @@ final class RestViewModel {
             reselectDuration(keeping: tightenedDraft(for: request))
         } catch CorrectionIssue.noChanges {
             if online {
-                fallback(id: id, event: .noChanges, notice: "无法确认新条件，已改为静休。可点「修改条件」手动调整。")
+                fallback(id: id, event: .noChanges, notice: "无法确认新条件，已改为静休。可点「修改需求」手动调整。")
                 return
             }
             cancelRequest()
-            previewNotice = "没识别到新的条件，已保留原方案。也可以点「修改条件」手动调整。"
+            previewNotice = "没识别到新的条件，已保留原方案。也可以点「修改需求」手动调整。"
         } catch DeepSeekAssistant.Failure.tooLong {
             fallback(id: id, event: .invalidInput, notice: "内容过长，未发送。可缩短留言后重试。")
         } catch DeepSeekAssistant.Failure.relayTimeout {
@@ -479,10 +573,6 @@ final class RestViewModel {
     func changeConditions() {
         guard page == .confirm else { return }
         cancelRequest()
-        if var updated = preview?.conditions {
-            updated.note = draft.note
-            draft = updated
-        }
         preview = nil
         previewNotice = nil
         if !hasManualCard { draftCard = nil }
@@ -497,16 +587,27 @@ final class RestViewModel {
     }
 
     func excludeDistantView() {
-        guard page == .confirm || page == .home, plan == .view else { return }
-        excludedView = true
-        selectPlan()
+        guard routine.hasView else { return }
+        refine { $0.excludesView = true }
+    }
+
+    func excludeStretch() {
+        guard routine.hasStretch else { return }
+        refine {
+            $0.excludesStretch = true
+            $0.declinedExercise = true
+            $0.canLeave = false
+            $0.wantsWalk = false
+            $0.movementChosen = true
+        }
     }
 
     func start(timerOnly: Bool = false) {
         guard page == .confirm || page == .home,
               session == nil else { return }
         if preparing { keepOriginal() }
-        guard var active = RestSession(draft: conditions, plan: timerOnly ? .timer : plan, now: now()) else {
+        guard var active = RestSession(draft: conditions, plan: timerOnly ? .timer : plan, now: now(),
+                                       routine: timerOnly ? nil : routine) else {
             return
         }
         active.note = draft.hasNote ? draft.note : ""
@@ -515,8 +616,11 @@ final class RestViewModel {
         next.session = active
         guard save(next) else { return }
         cancelRequest()
+        lastSkip = nil
         page = .resting
         draft = RestDraft()
+        draftCard = nil
+        hasManualCard = false
     }
 
     /// Called on cold launch, when returning from the background and at deadlines.
@@ -532,6 +636,14 @@ final class RestViewModel {
         } else {
             page = session.endAt > time ? .resting : .result
         }
+    }
+
+    func skipStep(_ index: Int) {
+        let time = now()
+        guard page == .resting, lastSkip.map({ time.timeIntervalSince($0) >= 0.45 }) ?? true else { return }
+        var next = archive
+        guard next.session?.skipStep(index, at: time) == true else { return }
+        if save(next) { lastSkip = time }
     }
 
     func finishEarly() {
@@ -610,8 +722,10 @@ final class RestViewModel {
     }
 
     private func resetHome() {
-        excludedView = false
+        lastSkip = nil
         draft = .fresh
+        draftCard = nil
+        hasManualCard = false
         plan = .quiet
         page = .home
     }
