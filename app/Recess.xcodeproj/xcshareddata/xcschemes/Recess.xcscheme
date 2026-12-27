@@ -105,6 +105,13 @@
             ReferencedContainer = "container:Recess.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <EnvironmentVariables>
+         <EnvironmentVariable
+            key = "RECESS_API_FILE"
+            value = "$(SRCROOT)/../api.md"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+      </EnvironmentVariables>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"

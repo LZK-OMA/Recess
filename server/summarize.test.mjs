@@ -150,6 +150,16 @@ test('empty, malformed or inconsistent input never yields a partial report or ec
 });
 
 const start = ['[Recess.timing] stage=send ms=0', '[Recess.timing] stage=analyze ms=5'];
+test('direct iOS diagnostics only retain the fixed service failure codes', () => {
+  const failures = ['keyUnavailable', 'authenticationFailed', 'accessDenied',
+    'quotaExceeded', 'rateLimited', 'serviceFailure'];
+  const log = failures.map(code => '[Recess.ai] ' + code).join('\n');
+  const captured = run('unrelated private input\n' + log, '--app-events');
+  assert.equal(captured.status, 0);
+  assert.equal(captured.stdout.trim(), log);
+  const invalid = run('[Recess.ai] authenticationFailed private input', '--app-events');
+  assert.doesNotMatch(invalid.stdout + invalid.stderr, /private input/);
+});
 const arrived = [...start, '[Recess.ai] acceptedCard', '[Recess.timing] stage=terminal ms=824'];
 const late = [...start, '[Recess.ai] relayTimeout', '[Recess.timing] stage=terminal ms=2848',
   '[Recess.timing] stage=localVisible ms=2871'];

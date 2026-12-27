@@ -35,6 +35,13 @@ if [[ ${1-} == --focused ]]; then
 else
     tests+=(
         -only-testing:RecessUITests/RecessUITests
+        -only-testing:RecessTests/TongjiKeyTests
+        -only-testing:RecessTests/TongjiAssistantTests
+        -only-testing:RecessTests/LocalFallbackTests
+        -only-testing:RecessTests/RestDraftTests/testCustomMinuteInputAcceptsOnlyWholeMinutesInRange
+        -only-testing:RecessTests/DeepSeekFlowTests/testLateReplyCannotUndoLocalActionsOrTimeout
+        -only-testing:RecessTests/DeepSeekFlowTests/testDirectFailureKeepsTheWaitingPlanEvenWhenSkipAndTimeoutOverlap
+        -only-testing:RecessTests/DeepSeekFlowTests/testFallbackVisibilityIsRecordedOnceAfterDismissalAndNeverForAnOldRequest
         -only-testing:RecessTests/DeepSeekFlowTests/testDebugTraceIsVisibleBeforeClosingAfterConsecutiveRequestsAndRelaunch
         -only-testing:RecessTests/RoutineTests
         -only-testing:RecessTests/FeedbackHistoryTests

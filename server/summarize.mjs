@@ -103,6 +103,7 @@ function fail(message) {
 // unknown lines nor arbitrary data from the simulator are copied to the log.
 const accepted = new Set(['acceptedCard', 'acceptedNoTask', 'preservedManual']);
 const codes = new Set([...accepted, 'unsupportedDuration', 'noChanges', 'invalidInput',
+  'keyUnavailable', 'authenticationFailed', 'accessDenied', 'quotaExceeded', 'rateLimited', 'serviceFailure',
   'clientDeadline', 'transportTimeout', 'relayTimeout', 'transportFailure', 'relayFailure', 'decodingFailure',
   ...['invalidPlans', 'noFeasiblePlan', 'missingCard', 'emptyCard', 'durationMismatch', 'needMismatch',
     'movementMismatch', 'soundMismatch', 'progressMismatch', 'actionMismatch'].map(x => 'rejected.' + x)]);

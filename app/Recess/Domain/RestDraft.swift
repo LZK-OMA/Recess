@@ -54,6 +54,18 @@ struct RestDraft: Equatable {
     static let shortcuts = [5, 10, 15]
     static let fresh = RestDraft(minutes: 5, usesDefaultDuration: true)
 
+    static func parseCustomMinutes(_ input: String) -> Int? {
+        // Accept localized decimal digits, but never turn e.g. "1.5" into "15".
+        var minutes = 0
+        for scalar in input.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars {
+            guard scalar.properties.numericType == .decimal,
+                  let digit = scalar.properties.numericValue else { return nil }
+            minutes = minutes * 10 + Int(digit)
+            guard minutes <= localMinutes.upperBound else { return nil }
+        }
+        return localMinutes.contains(minutes) ? minutes : nil
+    }
+
     var minutes: Int?
     var scene: RestScene?
     var need: RestNeed?

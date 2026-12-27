@@ -37,9 +37,39 @@ final class RecessUITests: XCTestCase {
         let app = launchClean()
         chooseCustomMinutes(2, cancel: true, in: app)
         assertHomeTime(5, in: app)
-        chooseMinutes(3, in: app)
+        let input = openCustomMinutes(in: app)
+        let apply = app.buttons["duration.apply"]
+        let error = app.staticTexts["duration.error"]
+        XCTAssertTrue(apply.exists)
+        XCTAssertFalse(apply.isEnabled)
+        XCTAssertFalse(error.exists)
+        attachScreen("V02-自定义时长-输入前", in: app)
+
+        // Type without tapping the field to verify focus on presentation.
+        // Deletion via typeText also works with a hardware keyboard.
+        let delete = XCUIKeyboardKey.delete.rawValue
+        input.typeText("0")
+        XCTAssertTrue(error.waitForExistence(timeout: 3))
+        XCTAssertFalse(apply.isEnabled)
+        input.typeText(delete)
+        XCTAssertTrue(error.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(apply.isEnabled)
+        input.typeText("31")
+        XCTAssertEqual(input.value as? String, "31")
+        XCTAssertTrue(error.waitForExistence(timeout: 3))
+        XCTAssertFalse(apply.isEnabled)
+        attachScreen("V02-自定义时长-超出范围", in: app)
+
+        input.typeText(delete)
+        XCTAssertEqual(input.value as? String, "3")
+        XCTAssertTrue(error.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(apply.isEnabled)
+        apply.tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout: 5))
         assertHomeTime(3, in: app)
-        // Applying a preset on the wheel reselects its shortcut.
+        chooseCustomMinutes(2, cancel: true, in: app)
+        assertHomeTime(3, in: app)
+        // Entering a preset reselects its shortcut.
         chooseCustomMinutes(10, in: app)
         assertHomeTime(10, in: app)
         for minutes in [2, 10, 15, 30] {
@@ -516,7 +546,10 @@ final class RecessUITests: XCTestCase {
             tap("home.deepseek", in: app)
             let send = app.buttons["consent.send"]
             XCTAssertTrue(send.waitForExistence(timeout: 5))
-            XCTAssertTrue(send.isEnabled)
+            // This test process has no access to personal Keychain entries.
+            XCTAssertTrue(app.staticTexts["consent.needsKey"].waitForExistence(timeout: 5))
+            XCTAssertFalse(send.isEnabled)
+            XCTAssertTrue(app.buttons["consent.local"].isEnabled)
             let duration = app.descendants(matching: .any)["consent.duration"].firstMatch
             XCTAssertEqual(duration.label, "时长，\(minutes) 分钟")
             XCTAssertTrue(app.staticTexts[note].exists)
@@ -563,11 +596,36 @@ final class RecessUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[progress].exists)
         XCTAssertEqual(app.staticTexts["result.title"].label, "休息已结束")
         XCTAssertTrue(app.staticTexts["result.leaveNotice"].label.contains("本次留言和学习记录"))
+        let actions = ["result.resume", "result.extend", "result.done"]
+        assertFirstScreen(actions, in: app)
         attachScreen("V10-学习记录", in: app)
         tap("note.original", in: app)
         XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
+        assertFirstScreen(actions, in: app)
+        attachScreen("V10-展开留言与结束操作", in: app)
         tap("result.resume", in: app)
         assertHomeTime(5, in: app)
+    }
+
+    @MainActor
+    func testMissingKeyStillAllowsASeatedLocalBreakWithoutSending() {
+        let app = launchClean()
+        let original = "我坐太久了，想休息一下。"
+        enterNote(original, minutes: 10, scene: "图书馆", in: app)
+        tap("home.deepseek", in: app)
+        XCTAssertTrue(app.staticTexts["consent.needsKey"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["consent.send"].isEnabled)
+        tap("consent.local", in: app)
+        XCTAssertTrue(app.staticTexts["本机方案"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["10 分钟 · 不离座 · 静音"].exists)
+        #if DEBUG
+        assertSteps(["2 分钟，轻轻活动肩膀和手腕", "8 分钟，舒服地坐一会儿"], in: app)
+        #endif
+        attachScreen("R15-未配置密钥的本机方案", in: app)
+        tap("confirm.start", in: app)
+        assertRest("简单拉伸", stage: "第 1 段，共 2 段", in: app)
+        tap("resting.finish", in: app)
+        XCTAssertTrue(app.staticTexts[original].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -626,12 +684,14 @@ final class RecessUITests: XCTestCase {
         enterNote(original, minutes: 15, scene: "自习室", in: app)
         tap("home.deepseek", in: app)
         sendToFixture(in: app)
-        let visible = try checkFallback(in: app, minutes: 15, name: "S15-首发拒绝", event: "relayFailure")
+        let visible = try checkFallback(in: app, minutes: 15, name: "S15-首发拒绝", event: "relayFailure",
+                                        expectedTitle: "给自己 15 分钟，休息一下")
+        assertSteps(["2 分钟，轻轻活动肩膀和手腕", "3 分钟，看看窗外或远处", "10 分钟，舒服地坐一会儿"], in: app)
         XCTAssertTrue(app.staticTexts["暂时无法生成建议。可以直接休息，也可以手动记录学习进度。"].exists)
         XCTAssertTrue(app.staticTexts[original].exists)
         XCTAssertFalse(app.staticTexts["检查图表"].exists)
         tap("confirm.start", in: app)
-        assertRest("安静休息", in: app)
+        assertRest("简单拉伸", stage: "第 1 段，共 3 段", in: app)
         tap("resting.finish", in: app)
         XCTAssertTrue(app.staticTexts[original].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["刚写好报告"].exists || app.staticTexts["检查图表"].exists)
@@ -983,13 +1043,23 @@ private extension RecessUITests {
         }
     }
 
-    func chooseCustomMinutes(_ minutes: Int, cancel: Bool = false, in app: XCUIApplication) {
+    func openCustomMinutes(in app: XCUIApplication) -> XCUIElement {
         tap("home.moreMinutes", in: app)
-        let wheel = app.pickerWheels.firstMatch
-        XCTAssertTrue(wheel.exists || wheel.waitForExistence(timeout: 5))
-        wheel.adjust(toPickerWheelValue: "\(minutes) 分钟")
-        app.buttons[cancel ? "duration.cancel" : "duration.apply"].tap()
-        XCTAssertTrue(!wheel.exists || wheel.waitForNonExistence(timeout: 5))
+        let input = app.textFields["duration.input"]
+        XCTAssertTrue(input.exists || input.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.isHittable)
+        return input
+    }
+
+    func chooseCustomMinutes(_ minutes: Int, cancel: Bool = false, in app: XCUIApplication) {
+        let input = openCustomMinutes(in: app)
+        input.tap()
+        input.typeText(String(minutes))
+        XCTAssertEqual(input.value as? String, String(minutes))
+        let button = app.buttons[cancel ? "duration.cancel" : "duration.apply"]
+        XCTAssertTrue(button.isEnabled)
+        button.tap()
+        XCTAssertTrue(!input.exists || input.waitForNonExistence(timeout: 5))
     }
 
     func assertPlan(_ expected: String, in app: XCUIApplication) {
@@ -1171,10 +1241,10 @@ private extension RecessUITests {
     }
 
     func checkFallback(in app: XCUIApplication, minutes: Int, name: String,
-                       event: String = "clientDeadline") throws -> Int {
+                       event: String = "clientDeadline", expectedTitle: String = "安静休息") throws -> Int {
         let title = app.staticTexts["fixture.\(event).visible"]
         XCTAssertTrue(title.waitForExistence(timeout: 6))
-        XCTAssertEqual(title.label, "安静休息")
+        XCTAssertEqual(title.label, expectedTitle)
         XCTAssertTrue(app.staticTexts["\(minutes) 分钟 · 不离座 · 静音"].exists)
         XCTAssertTrue(app.buttons["confirm.start"].isEnabled)
         let values = try XCTUnwrap(title.value as? String).split(separator: ",")

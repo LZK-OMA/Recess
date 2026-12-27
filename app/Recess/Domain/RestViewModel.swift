@@ -10,10 +10,12 @@ final class RestViewModel {
     private let now: () -> Date
     private let assistant: any RestAssistant
     private let cloud: any RestAssistant
-    private let timeout: Duration
+    private let timeout: Duration?
     private var archive = RestArchive()
     private var lastSkip: Date?
     private var preview: CheckedSuggestion?
+    private var localSelection: RestDraft?
+    private var pendingLocal: RestDraft?
     private var draftCard: ReturnCard?
     private var hasManualCard = false
     private var pendingID: UUID?
@@ -58,7 +60,7 @@ final class RestViewModel {
 
     func localPlanBecameVisible() {
         guard let start = fallbackSendTime, consentSheetClosed, page == .confirm,
-              !preparing, !isPreview, plan == .quiet else { return }
+              !preparing, !isPreview else { return }
         fallbackSendTime = nil
         lastVisibleMs = trace(.localVisible, since: start)
     }
@@ -68,6 +70,7 @@ final class RestViewModel {
         case acceptedCard, acceptedNoTask, preservedManual
         case rejected, unsupportedDuration, noChanges, invalidInput
         case clientDeadline, transportTimeout, relayTimeout, transportFailure, relayFailure, decodingFailure
+        case keyUnavailable, authenticationFailed, accessDenied, quotaExceeded, rateLimited, serviceFailure
     }
 
     /// Emit only a fixed category for a current, authorized request.
@@ -100,6 +103,7 @@ final class RestViewModel {
             guard draft != oldValue else { return }
             cancelRequest()
             preview = nil
+            localSelection = nil
             previewNotice = nil
             if oldValue.note != draft.note {
                 draftCard = nil
@@ -128,7 +132,12 @@ final class RestViewModel {
     var usingDeepSeek: Bool { preparing ? sendingOnline : preview?.online == true }
     var reasonQuote: String? { !routine.isCombination && preview?.first == plan ? preview?.reasonQuote : nil }
     var differences: [String] { preview?.differences ?? [] }
-    var conditions: RestDraft { preview?.conditions ?? draft }
+    var conditions: RestDraft { preview?.conditions ?? localSelection ?? draft }
+    var isLocalRecommendation: Bool { localSelection != nil }
+    var localWhileWaiting: RestRoutine? {
+        guard let pendingLocal, let first = pendingLocal.offers.first else { return nil }
+        return pendingLocal.routine(for: first)
+    }
     var returnCard: ReturnCard? { session == nil ? draftCard : session?.card }
     var session: RestSession? { archive.session }
     var reminderDate: Date? { page == .resting ? session?.endAt : nil }
@@ -137,7 +146,7 @@ final class RestViewModel {
     var combinationHistoryCount: Int { archive.history?.combinationCount ?? 0 }
     var totalHistoryCount: Int { historyCount + combinationHistoryCount }
     private var historyPick: RestRoutine? {
-        archive.history?.preferredRoutine(for: conditions)
+        localSelection == nil ? archive.history?.preferredRoutine(for: conditions) : nil
     }
     var matchesHistory: Bool { session == nil && historyPick == routine }
     // Apply history only to the displayed selection. A correction, a swap
@@ -158,9 +167,17 @@ final class RestViewModel {
 
     private var options: [RestPlan] { conditions.offers }
 
+    private static var appService: any RestAssistant {
+        #if RECESS_FIXTURE
+        return DeepSeekAssistant()
+        #else
+        return TongjiAssistant()
+        #endif
+    }
+
     init(store: RestStore, now: @escaping () -> Date = Date.init,
          assistant: any RestAssistant = PreviewAssistant(),
-         cloud: any RestAssistant = DeepSeekAssistant(), timeout: Duration = .seconds(3)) {
+         cloud: any RestAssistant = appService, timeout: Duration? = nil) {
         self.store = store
         self.now = now
         self.assistant = assistant
@@ -233,6 +250,7 @@ final class RestViewModel {
         guard page == .home || page == .confirm, !preparing else { return }
         dismissConsent()
         let reviewed = preview
+        let previousLocal = localSelection
         var revised = draft
         change(&revised)
         draft = revised
@@ -240,6 +258,10 @@ final class RestViewModel {
             change(&checked.conditions)
             checked.conditions.resetSchedule()
             preview = checked
+        } else if var local = previousLocal {
+            change(&local)
+            local.resetSchedule()
+            localSelection = local
         }
         selectPlan()
     }
@@ -315,7 +337,7 @@ final class RestViewModel {
               consent == nil else { return }
         let duration = PreviewAssistant.requestedDuration(in: draft.note)
         guard let snapshot = initialSelection(duration) else { return }
-        if cloud is DeepSeekAssistant { DeepSeekAssistant.prepareTransport() }
+        if cloud is DeepSeekAssistant || cloud is TongjiAssistant { DeepSeekAssistant.prepareTransport() }
         consent = DeepSeekConsent(request: AssistanceRequest(draft: snapshot), duration: duration)
     }
 
@@ -333,6 +355,8 @@ final class RestViewModel {
         } else {
             keepOriginal()
         }
+        localSelection = .localFallback(for: snapshot.request, constrained: draft)
+        selectPlan()
     }
 
     func sendOnce(_ id: UUID) {
@@ -463,10 +487,11 @@ final class RestViewModel {
         return true
     }
 
-    /// The three seconds start at the send tap and include showing the
-    /// fallback. Reserve 100 ms for scheduling and the first visible frame.
-    static func analysisBudget(_ timeout: Duration, online: Bool) -> Duration {
-        online ? min(timeout, .seconds(3) - .milliseconds(100)) : timeout
+    /// Direct requests offer a usable local choice while waiting. Controlled
+    /// relay tests reserve the last 100 ms of three seconds for rendering.
+    static func analysisBudget(_ timeout: Duration, online: Bool, direct: Bool = false) -> Duration {
+        guard online else { return timeout }
+        return min(timeout, direct ? .seconds(TongjiAssistant.limit) : .milliseconds(2900))
     }
 
     private func analyze(_ request: AssistanceRequest, authorizedAt: ContinuousClock.Instant? = nil) {
@@ -490,9 +515,12 @@ final class RestViewModel {
         }
         #endif
         // Include local preparation after the one-time send action in the budget.
-        let budget = Self.analysisBudget(timeout, online: online)
+        let direct = provider is TongjiAssistant
+        let limit = timeout ?? (direct ? .seconds(TongjiAssistant.limit) : .seconds(3))
+        let budget = Self.analysisBudget(limit, online: online, direct: direct)
         let deadline = (authorizedAt ?? ContinuousClock.now).advanced(by: budget)
         pendingID = id
+        if online { pendingLocal = .localFallback(for: request, constrained: draft) }
         previewNotice = nil
         // Independent deadline: even a provider that ignores cancellation cannot
         // delay the local fallback, or publish a late result after this ID expires.
@@ -523,6 +551,9 @@ final class RestViewModel {
     }
 
     private var timeoutNotice: String {
+        if let pendingLocal, !pendingLocal.unverifiedDescription {
+            return "AI 响应超时，已根据你的需求安排本机方案。"
+        }
         #if DEBUG && RECESS_FIXTURE
         return "等待超时，已为你安排安静休息。"
         #else
@@ -579,13 +610,25 @@ final class RestViewModel {
             reselectDuration(keeping: tightenedDraft(for: request))
         } catch CorrectionIssue.noChanges {
             if online {
-                fallback(id: id, event: .noChanges, notice: "暂时没看懂你想调整什么，已改为安静休息。你可以返回首页调整。")
+                fallback(id: id, event: .noChanges, notice: "暂时没看懂你想调整什么。你可以返回首页调整。")
                 return
             }
             cancelRequest()
             previewNotice = "暂时没看懂你想调整什么，已保留原方案。"
         } catch DeepSeekAssistant.Failure.tooLong {
             fallback(id: id, event: .invalidInput, notice: "内容太长，未发送。请缩短留言后重试。")
+        } catch let error as TongjiAssistant.Failure {
+            let event: ReviewEvent
+            switch error {
+            case .missingKey, .locked, .projectFile: event = .keyUnavailable
+            case .unauthorized: event = .authenticationFailed
+            case .forbidden: event = .accessDenied
+            case .quota: event = .quotaExceeded
+            case .busy: event = .rateLimited
+            case .unavailable: event = .serviceFailure
+            case .invalidResponse: event = .decodingFailure
+            }
+            fallback(id: id, event: event, notice: localNotice(error.notice))
         } catch DeepSeekAssistant.Failure.relayTimeout {
             fallback(id: id, event: .relayTimeout, notice: timeoutNotice)
         } catch let error as URLError where error.code == .timedOut {
@@ -608,12 +651,15 @@ final class RestViewModel {
     /// Leave the proposed routine behind, retaining any previously checked
     /// card. Changing the source text or switching to a personal note clears it.
     func keepOriginal() {
-        guard page == .confirm else { return }
+        // A tap rendered just before a timeout may arrive after its fallback.
+        guard page == .confirm, localSelection == nil else { return }
+        let local = pendingLocal
         cancelRequest()
         if let minutes = preview?.conditions.minutes, minutes != draft.minutes {
             draft.minutes = minutes
         }
         preview = nil
+        localSelection = local
         previewNotice = nil
         selectPlan()
     }
@@ -638,6 +684,7 @@ final class RestViewModel {
         fallbackSendTime = nil
         #endif
         pendingID = nil
+        pendingLocal = nil
         sendingOnline = false
         watchdog?.cancel()
         watchdog = nil
@@ -649,6 +696,7 @@ final class RestViewModel {
         guard page == .confirm else { return }
         cancelRequest()
         preview = nil
+        localSelection = nil
         previewNotice = nil
         page = .home
         selectPlan()

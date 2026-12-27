@@ -16,6 +16,19 @@ final class RestDraftTests: XCTestCase {
         }
     }
 
+    func testCustomMinuteInputAcceptsOnlyWholeMinutesInRange() {
+        for minutes in RestDraft.localMinutes {
+            XCTAssertEqual(RestDraft.parseCustomMinutes(String(minutes)), minutes)
+        }
+        XCTAssertEqual(RestDraft.parseCustomMinutes(" 08\n"), 8)
+        XCTAssertEqual(RestDraft.parseCustomMinutes("１２"), 12)
+        XCTAssertEqual(RestDraft.parseCustomMinutes("٣٠"), 30)
+        for input in ["", " ", "0", "00", "31", "-5", "+3", "1.5", "2,5", "1 2",
+                      "8分钟", "五", "½", "2e1", String(repeating: "9", count: 200)] {
+            XCTAssertNil(RestDraft.parseCustomMinutes(input), input)
+        }
+    }
+
     func testUnsupportedDurationsCannotStartEvenInTimerMode() {
         for duration in [nil, -1, 0, 31, Int.max] as [Int?] {
             let draft = RestDraft(minutes: duration)

@@ -91,8 +91,8 @@ struct SuggestionView: View {
                 .accessibilityIdentifier("confirm.adjust")
                 .padding(.leading, 18)
             }
-            if model.isPreview && !model.usingDeepSeek {
-                Text("本机规则模拟 · 未调用 AI")
+            if model.isLocalRecommendation || (model.isPreview && !model.usingDeepSeek) {
+                Text(model.isLocalRecommendation ? "本机方案" : "本机规则模拟 · 未调用 AI")
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(RecessStyle.paper.opacity(0.95), in: .rect(cornerRadius: 10))
@@ -108,8 +108,16 @@ struct SuggestionView: View {
         VStack(alignment: .leading, spacing: 10) {
             ProgressView(model.usingDeepSeek ? "正在生成建议…" : "正在本机模拟生成建议…")
                 .accessibilityIdentifier("confirm.waiting")
+            if let routine = model.localWhileWaiting {
+                Text("本机方案已就绪").font(.headline)
+                Text(routine.steps.map { "\($0.plan.title) \($0.seconds / 60) 分钟" }
+                    .joined(separator: " → "))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("confirm.localWhileWaiting")
+            }
             Button(action: model.keepOriginal) {
-                Text("跳过等待，保留留言").frame(minHeight: 44).contentShape(Rectangle())
+                Text(model.usingDeepSeek ? "停止等待，使用本机方案" : "跳过等待，保留留言")
+                    .frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityIdentifier("confirm.skip")
         }
@@ -322,9 +330,8 @@ struct SuggestionView: View {
                     .foregroundStyle(.red)
                     .accessibilityIdentifier("confirm.correctionTooLong")
             }
-            Button(model.usingDeepSeek ? "确认发送内容" : "更新建议", action: submitCorrection)
+            ActionButton(title: model.usingDeepSeek ? "确认发送内容" : "更新建议", action: submitCorrection)
                 .disabled(trimmedCorrection.isEmpty || tooLong)
-                .frame(minHeight: 44)
                 .accessibilityIdentifier("confirm.update")
         }
     }

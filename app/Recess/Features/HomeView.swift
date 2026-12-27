@@ -4,6 +4,8 @@ struct HomeView: View {
     @Bindable var model: RestViewModel
     let reminders: BreakReminders
     @State private var settingsOpen = false
+    @State private var projectKeyIssue: TongjiKey.Failure?
+    @Environment(\.scenePhase) private var phase
     @State private var choosingDuration = false
     @State private var adjusting = false
     @State private var moreFeelings = false
@@ -78,6 +80,12 @@ struct HomeView: View {
         }
         .background(RecessStyle.paper.ignoresSafeArea())
         .clipped()
+        .task(id: phase == .active && !settingsOpen && model.consent == nil) {
+            guard TongjiKey.usesProjectFile, !TongjiKey.isolated,
+                  phase == .active, !settingsOpen, model.consent == nil else { return }
+            let issue = await ProjectKeyStatus.problem()
+            if !Task.isCancelled { projectKeyIssue = issue }
+        }
         .sheet(isPresented: $settingsOpen) {
             SettingsView(model: model, reminders: reminders)
         }
@@ -85,9 +93,8 @@ struct HomeView: View {
             VoiceInputSheet(note: $model.draft.note)
         }
         .sheet(isPresented: $choosingDuration) {
-            DurationPicker(initial: model.draft.minutes ?? 5,
-                           apply: model.chooseMinutes)
-                .presentationDetents([.height(360), .large])
+            DurationInput(current: model.draft.minutes, apply: model.chooseMinutes)
+                .presentationDetents([.height(220), .large])
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -164,7 +171,7 @@ struct HomeView: View {
                     editing = false
                     choosingDuration = true
                 }
-                .accessibilityHint("选择 1 到 30 分钟")
+                .accessibilityHint("输入休息时长，最短 1 分钟，最长 30 分钟")
                 .accessibilityIdentifier("home.moreMinutes")
             }
             if let notice = model.previewNotice {
@@ -430,21 +437,14 @@ struct HomeView: View {
     private var assistantTitle: String {
         guard model.draft.supportsAssistance else { return "描述情况" }
         if model.previewMode != .off { return "本机规则模拟" }
-        #if targetEnvironment(simulator)
         return "让 AI 帮我选"
-        #else
-        return "说说我的情况"
-        #endif
     }
 
     private var assistantDetail: String {
         guard model.draft.supportsAssistance else { return "请先选择休息时长" }
         if model.previewMode != .off { return "模拟安排，不联网" }
-        #if targetEnvironment(simulator)
+        if projectKeyIssue != nil { return "请检查 api.md" }
         return "按情况安排休息"
-        #else
-        return "保留留言，手动整理"
-        #endif
     }
 
     private func openEditor(personal: Bool) {
@@ -510,10 +510,6 @@ struct HomeView: View {
                     } else if model.draft.hasNote {
                         assistance
                     }
-                    #if !targetEnvironment(simulator)
-                    Text("当前版本不支持联网推荐。选「仅作为便签」后，可以按感受选择休息方式。")
-                        .font(.footnote).foregroundStyle(RecessStyle.muted)
-                    #endif
                 }
                 if model.draft.hasNote {
                     ActionButton(title: "仅在本机保留", symbol: "lock", primary: model.isPersonalNote) {
@@ -565,7 +561,6 @@ struct HomeView: View {
             }
             .accessibilityIdentifier("home.preview")
         }
-        #if targetEnvironment(simulator)
         if model.previewMode == .off {
             ActionButton(title: "确认发送内容", symbol: "sparkles") {
                 editing = false
@@ -573,7 +568,6 @@ struct HomeView: View {
             }
             .accessibilityIdentifier("home.deepseek")
         }
-        #endif
     }
 
     private var editor: some View {
@@ -628,45 +622,77 @@ struct HomeView: View {
     private var editorHint: String {
         if model.isPersonalNote { return "这条便签只存在本机，不影响休息安排。" }
         if model.previewMode != .off { return "可以写下回来想做的事。本机模拟不会发送留言。" }
-        #if targetEnvironment(simulator)
         return "可以一起写下回来想做的事。每次发送前都会请你确认。"
-        #else
-        return "留言只存在本机，你可以手动记录学习进度。"
-        #endif
     }
 }
 
-private struct DurationPicker: View {
-    @State private var minutes: Int
+private struct DurationInput: View {
+    let current: Int?
     let apply: (Int) -> Void
+    @State private var input = ""
+    @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(initial: Int, apply: @escaping (Int) -> Void) {
-        _minutes = State(initialValue: initial)
-        self.apply = apply
+    private var minutes: Int? { RestDraft.parseCustomMinutes(input) }
+
+    private func confirm() {
+        guard let minutes else { return }
+        apply(minutes)
+        dismiss()
     }
 
     var body: some View {
+        let invalid = !input.isEmpty && minutes == nil
         NavigationStack {
-            Picker("休息时长", selection: $minutes) {
-                ForEach(RestDraft.localMinutes, id: \.self) { value in
-                    Text(verbatim: "\(value) 分钟").tag(value)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    TextField("1～30", text: $input)
+                        .font(.title.bold().monospacedDigit())
+                        .foregroundStyle(RecessStyle.ink)
+                        .keyboardType(.numberPad)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit(confirm)
+                        .accessibilityLabel("休息时长")
+                        .accessibilityHint("请输入 1 到 30 之间的整数，单位为分钟")
+                        .accessibilityIdentifier("duration.input")
+                    Text("分钟")
+                        .font(.headline)
+                        .foregroundStyle(RecessStyle.muted)
+                        .fixedSize()
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 62)
+                .background(.white, in: .rect(cornerRadius: 14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(invalid ? Color.red : RecessStyle.green, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+                if invalid {
+                    Text("请输入 1 到 30 之间的整数。")
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("duration.error")
+                } else if let current {
+                    Text("当前时长为 \(current) 分钟")
+                        .foregroundStyle(RecessStyle.muted)
                 }
             }
-            .pickerStyle(.wheel)
-            .accessibilityIdentifier("duration.picker")
+            .font(.subheadline)
+            .padding(RecessStyle.inset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(RecessStyle.paper.ignoresSafeArea())
             .navigationTitle("休息几分钟？")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { focused = true }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }.accessibilityIdentifier("duration.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("确定") {
-                        apply(minutes)
-                        dismiss()
-                    }
-                    .accessibilityIdentifier("duration.apply")
+                    Button("确定", action: confirm)
+                        .disabled(minutes == nil)
+                        .accessibilityIdentifier("duration.apply")
                 }
             }
         }

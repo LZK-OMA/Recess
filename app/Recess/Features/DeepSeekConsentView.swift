@@ -4,6 +4,10 @@ import SwiftUI
 struct DeepSeekConsentView: View {
     let consent: DeepSeekConsent
     let model: RestViewModel
+    @State private var keyReady = false
+    @State private var checkingKey = true
+    @State private var keyUnavailable = false
+    @State private var importing = false
     @Environment(\.scenePhase) private var phase
 
     private var draft: RestDraft { consent.request.draft }
@@ -15,7 +19,7 @@ struct DeepSeekConsentView: View {
         #if DEBUG && RECESS_FIXTURE
         return "发送给本机模拟服务？"
         #else
-        return "发送给 DeepSeek？"
+        return "发送给同济 AI 平台？"
         #endif
     }
 
@@ -40,8 +44,24 @@ struct DeepSeekConsentView: View {
                     Text("本机模拟服务 · 127.0.0.1:18787 · 仅用虚构样本")
                         .accessibilityIdentifier("consent.fixture")
                     #else
-                    Text("默认通过同济大学人工智能服务平台使用 DeepSeek，也可直连 DeepSeek 官方。发送前，请在 Mac 上确认接收平台，并删去姓名、学号等个人信息。")
+                    Text("使用同济大学人工智能服务平台的 DeepSeek 模型（agi.tongji.edu.cn）。发送前请删去姓名、学号等个人信息。")
                         .fixedSize(horizontal: false, vertical: true)
+                    if TongjiKey.usesProjectFile {
+                        ProjectKeyStatus(showReady: false, ready: $keyReady)
+                    } else if !keyReady {
+                        if checkingKey {
+                            ProgressView("正在检查密钥…")
+                        } else if keyUnavailable {
+                            Text("暂时无法读取钥匙串，请解锁设备后重试。")
+                        } else {
+                            Text("首次使用请导入只含一行同济 API Key 的 api.md。密钥会保存在本机钥匙串中，导入后仍需确认发送。")
+                                .font(.subheadline)
+                                .accessibilityIdentifier("consent.needsKey")
+                            AIKeyImportButton(title: "导入 api.md", onBusyChange: { importing = $0 }) {
+                                keyReady = true
+                            }
+                        }
+                    }
                     #endif
                 }
 
@@ -90,10 +110,14 @@ struct DeepSeekConsentView: View {
                     ActionButton(title: "仅发送这一次", symbol: "paperplane") {
                         model.sendOnce(consent.id)
                     }
+                    #if !RECESS_FIXTURE
+                    .disabled(!keyReady || importing)
+                    #endif
                     .accessibilityIdentifier("consent.send")
                     ActionButton(title: "不发送，使用本机方案", primary: false) {
                         model.stayLocal(consent.id)
                     }
+                    .disabled(importing)
                     .accessibilityIdentifier("consent.local")
                 }
             }
@@ -102,12 +126,25 @@ struct DeepSeekConsentView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消", action: model.dismissConsent)
+                        .disabled(importing)
                         .accessibilityIdentifier("consent.cancel")
                 }
             }
         }
         .foregroundStyle(RecessStyle.ink)
         .tint(RecessStyle.green)
+        .interactiveDismissDisabled(importing)
+        #if !RECESS_FIXTURE
+        .task {
+            guard !consent.requiresReselection, !TongjiKey.usesProjectFile else { return }
+            do {
+                keyReady = try await Task.detached { try TongjiKey.hasKey() }.value
+            } catch {
+                keyUnavailable = true
+            }
+            checkingKey = false
+        }
+        #endif
         .overlay { if phase != .active { RecessStyle.paper.ignoresSafeArea() } }
     }
 

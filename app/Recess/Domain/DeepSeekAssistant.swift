@@ -15,8 +15,8 @@ struct DeepSeekConsent: Identifiable {
     }
 }
 
-/// Only the explicit wire fields go to the simulator's companion process.
-/// Never encode RestArchive, RestSession or a manually edited return card here.
+/// The local relay is retained for controlled tests. Both transports share
+/// the same disclosure fields and reply validation. Never encode the archive.
 struct DeepSeekAssistant: RestAssistant {
     enum Failure: Error { case invalidInput, tooLong, invalidReply, unavailable, relayTimeout }
 
@@ -47,7 +47,7 @@ struct DeepSeekAssistant: RestAssistant {
         let schedule: [Step]?
     }
 
-    static func makeRequest(_ input: AssistanceRequest) throws -> URLRequest {
+    static func payload(_ input: AssistanceRequest) throws -> Data {
         let draft = input.draft
         guard draft.unverifiedDescription, let minutes = draft.minutes, draft.supportsAssistance,
               input.correction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
@@ -65,6 +65,11 @@ struct DeepSeekAssistant: RestAssistant {
         )
         let body = try JSONEncoder().encode(payload)
         guard body.count <= AssistanceRequest.maxBytes else { throw Failure.tooLong }
+        return body
+    }
+
+    static func makeRequest(_ input: AssistanceRequest) throws -> URLRequest {
+        let body = try payload(input)
         #if RECESS_FIXTURE
         let relay = URL(string: "http://127.0.0.1:18787/v1/rest")!
         #else
@@ -83,13 +88,13 @@ struct DeepSeekAssistant: RestAssistant {
     // URLRequest, user data, connection or task is created by this step.
     static func prepareTransport() { _ = session }
 
-    private static let session: URLSession = {
+    static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.connectionProxyDictionary = [:]
-        config.timeoutIntervalForResource = 3
+        config.timeoutIntervalForResource = TongjiAssistant.limit
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
@@ -105,9 +110,14 @@ struct DeepSeekAssistant: RestAssistant {
         guard let http = response as? HTTPURLResponse else { throw Failure.invalidReply }
         if http.statusCode == 504 { throw Failure.relayTimeout }
         guard http.statusCode == 200 else { throw Failure.unavailable }
+        guard http.mimeType == "application/json" else { throw Failure.invalidReply }
+        return try decodeSuggestion(data)
+    }
+
+    static func decodeSuggestion(_ data: Data) throws -> AssistanceReply {
         let expected: Set<String> = ["plans", "progress", "nextAction", "need", "movement",
                                      "wantsGuide", "minutes", "reasonQuote"]
-        guard http.mimeType == "application/json", data.count <= 65536,
+        guard data.count <= 65536,
               let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(fields.keys) == expected || Set(fields.keys) == expected.union(["schedule"])
         else { throw Failure.invalidReply }

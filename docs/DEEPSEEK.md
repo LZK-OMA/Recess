@@ -1,6 +1,18 @@
-# Recess · DeepSeek 模拟器联调
+# Recess · DeepSeek 联调
 
-**v1.3 联调。** [综合测试报告](TEST-v1.3.md)分别记录 R14 本地验证、R13 Mac 复测和更早的开发轮。Mac 模拟器先执行 `bash server/test-demo.sh --focused` 完成无密钥定向验收，详见[开发交接](HANDOFF.md#current)。真实联调使用[匿名采集与对账](#r14-logs)。下文第六轮和第七轮均为历史数据。
+## R15 · 同济 HTTPS 直连
+
+普通 App 使用 [TongjiAssistant](../app/Recess/Domain/TongjiAssistant.swift)，固定访问 `https://agi.tongji.edu.cn/v1/chat/completions` 和 `DeepSeek-V4.1-Flash`。模拟器 Debug 每次从 Mac 仓库根目录读取本地 `api.md`，不缓存、不打包密钥。真机与 Release 使用本机钥匙串。详见[配置方法](../README.md#ai-setup)和[本轮验收](HANDOFF.md#r15)。
+
+只有「仅发送这一次」授权一次生成。沿用发送字段白名单，禁用重定向，校验回复总长度、完成状态、字段、分段、引用与用户限制。等待时提供可用的本机方案，最多等 8 秒。未授权或失败时不使用未经核验的模型输出。
+
+Debug 只记录固定类别和相对耗时。配置错误为 `keyUnavailable`，认证、权限、额度和频率错误分别为 `authenticationFailed`、`accessDenied`、`quotaExceeded`、`rateLimited`。其他服务错误为 `serviceFailure`，结构异常为 `decodingFailure`。本机时限、网络超时与连接失败分别为 `clientDeadline`、`transportTimeout`、`transportFailure`。语义复核失败沿用 `rejected.*`。核对页检查文件不发请求，`send` 代表用户点击，若文件刚好被删除，可能没有网络传输。
+
+`node server/summarize.mjs --app-events` 仍可过滤匿名 App 日志。直连时没有 `relay.log`，不使用 `--verify`。等待中已经能选的本机方案与失败后首次显示最终回退的 `localVisible` 分别记录。普通 App 不读取旧的 8787 服务。18787 仅供受控回环测试使用。
+
+## 历史代理与实验工具（R14 及更早）
+
+以下真实代理启动、双端采集和历史结果对应旧版应用及独立测试工具。当前操作以本文 R15 一节为准。
 
 ## 1～30 分钟的智能推荐
 

@@ -223,7 +223,9 @@ final class DeepSeekFlowTests: XCTestCase {
             model.sendOnce(try XCTUnwrap(model.consent?.id))
             try await settle(model)
             XCTAssertFalse(model.usingDeepSeek)
-            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertTrue(model.isLocalRecommendation)
+            XCTAssertEqual(model.plan, .ease)
+            XCTAssertEqual(model.routine.steps.map(\.seconds), [60, 240])
             #if DEBUG
             let terminal = try XCTUnwrap(model.lastTerminalMs)
             model.localPlanBecameVisible()
@@ -1298,6 +1300,7 @@ final class DeepSeekFlowTests: XCTestCase {
             let id = try XCTUnwrap(model.consent?.id)
             model.sendOnce(id)
             try await spy.waitUntilPaused()
+            XCTAssertEqual(model.localWhileWaiting?.steps.map(\.plan), [.ease, .quiet])
             model.sendOnce(id)
             switch action {
             case .skip: model.keepOriginal()
@@ -1321,10 +1324,11 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertFalse(model.preparing)
             XCTAssertFalse(model.usingDeepSeek)
             XCTAssertNil(model.returnCard)
-            XCTAssertEqual(model.plan, .quiet)
+            XCTAssertNil(model.localWhileWaiting)
+            XCTAssertEqual(model.plan, action == .change || action == .delete ? .quiet : .ease, "\(action)")
             if action == .start || action == .timer {
                 XCTAssertEqual(model.page, .resting)
-                XCTAssertEqual(model.session?.plan, action == .timer ? .timer : .quiet)
+                XCTAssertEqual(model.session?.plan, action == .timer ? .timer : .ease)
                 XCTAssertEqual(model.session?.note, sample.note)
                 model.finishEarly()
                 model.leave()
@@ -1332,7 +1336,7 @@ final class DeepSeekFlowTests: XCTestCase {
                 XCTAssertEqual(model.page, .confirm)
                 XCTAssertEqual(model.conditions.minutes, action == .change ? 1 : 5)
                 XCTAssertEqual(model.draft.note, action == .delete ? "" : sample.note)
-                if action == .timeout { completeRest(model, minutes: 5, note: sample.note) }
+                if action == .timeout { completeRest(model, plan: .ease, minutes: 5, note: sample.note) }
             }
         }
     }
@@ -1342,6 +1346,8 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertEqual(RestViewModel.analysisBudget(.seconds(3), online: false), .seconds(3))
         XCTAssertEqual(RestViewModel.analysisBudget(.milliseconds(50), online: true), .milliseconds(50))
         XCTAssertEqual(RestViewModel.analysisBudget(.zero, online: true), .zero)
+        XCTAssertEqual(RestViewModel.analysisBudget(.seconds(20), online: true, direct: true), .seconds(8))
+        XCTAssertEqual(RestViewModel.analysisBudget(.seconds(4), online: true, direct: true), .seconds(4))
     }
 
     @MainActor
@@ -1357,7 +1363,7 @@ final class DeepSeekFlowTests: XCTestCase {
         #if DEBUG
         XCTAssertEqual(model.lastReviewCode, "clientDeadline")
         #endif
-        completeRest(model, minutes: 5, note: sample.note)
+        completeRest(model, plan: .ease, minutes: 5, note: sample.note)
     }
 
     @MainActor
@@ -1379,6 +1385,30 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectFailureKeepsTheWaitingPlanEvenWhenSkipAndTimeoutOverlap() async throws {
+        let note = "我坐太久了，休息十分钟吧。"
+        let service = TongjiAssistant(loadKey: { throw TongjiKey.Failure.empty }) { _ in
+            XCTFail("No network access for an empty document")
+            throw URLError(.unknown)
+        }
+        let model = RestViewModel(store: store, cloud: service)
+        model.draft = RestDraft(minutes: 10, note: note)
+        model.requestDeepSeek()
+        model.sendOnce(try XCTUnwrap(model.consent?.id))
+        let local = try XCTUnwrap(model.localWhileWaiting)
+        XCTAssertEqual(local.steps.map(\.seconds), [120, 480])
+        try await settle(model)
+        XCTAssertTrue(model.isLocalRecommendation)
+        XCTAssertTrue(model.previewNotice?.contains("api.md 是空的") == true)
+        model.keepOriginal()
+        XCTAssertEqual(model.routine, local)
+        model.start()
+        XCTAssertEqual(model.session?.routine, local)
+        XCTAssertEqual(model.session?.note, note)
+        XCTAssertNil(model.session?.card)
+    }
+
+    @MainActor
     func testUnavailableServerFallsBackWithNoRetry() async throws {
         let spy = RecordingCloud(unavailable: true)
         let model = RestViewModel(store: store, cloud: spy)
@@ -1391,7 +1421,7 @@ final class DeepSeekFlowTests: XCTestCase {
         XCTAssertFalse(notice.contains("Mac"))
         XCTAssertFalse(model.usingDeepSeek)
         model.refresh()
-        completeRest(model, minutes: 5, note: sample.note)
+        completeRest(model, plan: .ease, minutes: 5, note: sample.note)
         let calls = await spy.calls
         XCTAssertEqual(calls.count, 1)
     }

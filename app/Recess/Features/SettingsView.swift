@@ -5,6 +5,8 @@ struct SettingsView: View {
     let reminders: BreakReminders
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
+    @State private var projectKeyReady = false
+    @State private var changingKey = false
 
     var body: some View {
         NavigationStack {
@@ -39,6 +41,18 @@ struct SettingsView: View {
                     Text("根据你之前的休息体验，在相似情况下优先推荐适合你的休息方式。反馈仅保存在本机，关闭后将清空历史记录。")
                 }
 
+                if TongjiKey.usesProjectFile && !TongjiKey.isolated {
+                    Section {
+                        ProjectKeyStatus(ready: $projectKeyReady)
+                    } header: {
+                        Text("同济 AI 平台")
+                    } footer: {
+                        Text("模拟器每次发送前都会读取项目根目录的 api.md。保存后即可生效，无需重新编译。")
+                    }
+                } else if !TongjiKey.isolated {
+                    AIKeySettings(busy: $changingKey)
+                }
+
                 #if DEBUG
                 Section {
                     Picker("留言整理", selection: $model.previewMode) {
@@ -56,9 +70,7 @@ struct SettingsView: View {
 
                 Section("本机使用") {
                     Text("「给自己留句话」只在本机保存便签，不影响休息安排。你可以在确认方案时或休息结束后手动记录学习进度。")
-                    #if targetEnvironment(simulator)
                     Text("点「让 AI 帮我选」后可以描述你的情况。只有点「仅发送这一次」才会发送。你的反馈和手动填写的学习记录不会发送。")
-                    #endif
                     Text("选择「继续学习」或「今天就到这里」会清除本次留言和学习记录。如果没有选择，它们会在休息结束 24 小时后失效。")
                 }
             }
@@ -66,7 +78,9 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }.accessibilityIdentifier("settings.done")
+                    Button("完成") { dismiss() }
+                        .disabled(changingKey)
+                        .accessibilityIdentifier("settings.done")
                 }
             }
             .confirmationDialog("清空已保存的反馈？", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -74,5 +88,6 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
             }
         }
+        .interactiveDismissDisabled(changingKey)
     }
 }

@@ -9,7 +9,7 @@ struct ResultView: View {
     private var noTask: Bool { session.note.isEmpty || session.card?.isEmpty == true }
 
     var body: some View {
-        GeometryReader { geometry in
+        VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     illustration
@@ -25,22 +25,26 @@ struct ResultView: View {
                             .padding(.horizontal, 10)
                     }
                     feedback
-                        .padding(.top, 32)
+                        .padding(.top, session.note.isEmpty ? 32 : 20)
                         .padding(.horizontal, 15)
-                    Spacer(minLength: 24)
-                    actions
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 4)
                 }
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .clipped()
+
+            // Keep the clearing notice and all three choices together, even
+            // when expanding a long note makes the rest of the page scroll.
+            actions
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.top, 14)
+                .padding(.bottom, 4)
         }
-        .clipped()
     }
 
     private var illustration: some View {
-        WindowScene(name: "WindowReturn", aspect: 1.55)
+        WindowScene(name: "WindowReturn", aspect: session.note.isEmpty ? 1.55 : 1.75)
             .overlay {
                 GeometryReader { proxy in
                     Text(session.latestEndedEarly == false ? "休息时间到了" : "休息已结束")
