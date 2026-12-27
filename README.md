@@ -6,7 +6,7 @@
 
 默认休息 **5 分钟**。点「开始休息」就能安静地歇一会儿，也可以「只计时」。这两项都可以离线使用。
 
-[运行与测试](docs/HANDOFF.md) · [AI 配置](docs/DEEPSEEK.md) · [验收记录](docs/TEST-v1.3.md)
+[功能实现](docs/features.md) · [课程技术对照](#course) · [AI 协作记录](docs/ai-collaboration-log.md) · [运行与测试](docs/HANDOFF.md) · [AI 配置](docs/DEEPSEEK.md) · [验收记录](docs/TEST-v1.3.md)
 
 ## R15 界面预览
 
@@ -17,6 +17,19 @@
 | [![首页默认选中 5 分钟，可选感受或只计时](docs/Screenshots/R15/01-home.png)](docs/Screenshots/R15/01-home.png) | [![活动肩膀和手腕 1 分钟、远眺 2 分钟、安静休息 2 分钟](docs/Screenshots/R15/02-plan.png)](docs/Screenshots/R15/02-plan.png) | [![进入第 3 段安静休息，还剩 4 分 12 秒](docs/Screenshots/R15/03-resting.png)](docs/Screenshots/R15/03-resting.png) | [![休息结束，下一步是继续调试登录接口，已有进度是登录页面写好了](docs/Screenshots/R15/04-return.png)](docs/Screenshots/R15/04-return.png) |
 
 这次跳过了前两段，没用完的时间都留给了最后的安静休息，所以第三张图里还剩 **4 分 12 秒**。提前结束后，学习记录会提醒你接下来做什么。
+
+<a id="course"></a>
+## 课程技术要求对照
+
+[课程要求](docs/Research/要求.md)列出七项技术，至少选用三项。Recess 选用 **b、d、e**。下面用一次图书馆自习的场景说明三项技术各自解决的问题。
+
+| 课程条目 | 学生能做什么 | 关键实现 | 验证入口 |
+| --- | --- | --- | --- |
+| **b · 人工智能** | 说出「坐久了，不能离座」和学习进度，得到原位休息建议，回来时看到下一步 | [同济 DeepSeek 直连](app/Recess/Domain/TongjiAssistant.swift)生成结构化建议，[本机核验](app/Recess/Domain/Assistance.swift)检查时长、活动限制和原话依据 | [建议如何被采纳](docs/features.md#ai) · [模拟回复测试](app/RecessTests/TongjiAssistantTests.swift) |
+| **d · 多线程与网络** | 等待 AI 时就能开始本机方案，迟到的回复不会改掉已开始的休息 | [URLSession](app/Recess/Domain/DeepSeekAssistant.swift) 发送 HTTPS 请求，[Swift 并发任务](app/Recess/Domain/RestViewModel.swift)分别处理请求与超时，用请求编号识别过期结果 | [等待与取消](docs/features.md#concurrency) · [流程测试](app/RecessTests/DeepSeekFlowTests.swift) |
+| **e · 音频** | 戴上耳机，主动播放语音引导或环境音。断开耳机时计时继续 | [AVFoundation 播放控制](app/Recess/Features/GuideControls.swift)分别使用语音合成和本地音频播放器，[输出设备检查](app/Recess/Domain/AudioRoutePolicy.swift)决定何时允许播放 | [声音与设备限制](docs/features.md#audio) · [音频路由测试](app/RecessTests/AudioRoutePolicyTests.swift) |
+
+上表链接到实现和测试用例。已完成的模拟器验收、真实 AI 试用和仍需设备验证的项目见 [R15 验收记录](docs/TEST-v1.3.md)。
 
 ## 在 Mac 上运行
 
@@ -52,5 +65,7 @@
 | --- | --- |
 | 为什么做、服务谁 | [调研与证据边界](docs/Research/README.md) · [课程要求](docs/Research/要求.md) |
 | 功能范围与验收条件 | [产品需求 v1.3](docs/PRD-v1.3.md) · [R15 快速验收与结果](docs/TEST-v1.3.md#quick) |
+| 功能如何实现、如何复测 | [功能实现说明书](docs/features.md) · [功能与测试对照](docs/features.md#tests) |
+| 开发过程与人工决策 | [AI 协作开发记录](docs/ai-collaboration-log.md) |
 | 界面与插画 | [四页设计稿](docs/Design/Recess-D-v1.3/README.md) · [App 插画来源](docs/Design/Recess-D-v1.3/Artwork.md) |
 | 维护与复测 | [工程结构、测试命令和历史版本](docs/HANDOFF.md) |
