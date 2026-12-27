@@ -6,6 +6,8 @@
 
 默认休息 **5 分钟**。点「开始休息」就能安静地歇一会儿，也可以「只计时」。这两项都可以离线使用。
 
+**期末材料**　[项目报告（PDF）](docs/Final/Recess-Report.pdf) · [项目报告（Word）](docs/Final/Recess-Report.docx) · [答辩演示（PPTX，含讲稿）](docs/Final/Recess-Defense.pptx)
+
 [功能实现](docs/features.md) · [课程技术对照](#course) · [AI 协作记录](docs/ai-collaboration-log.md) · [运行与测试](docs/HANDOFF.md) · [AI 配置](docs/DEEPSEEK.md) · [验收记录](docs/TEST-v1.3.md)
 
 ## R15 界面预览
