@@ -129,6 +129,46 @@ test('missing, duplicate, inconsistent or unverified attempts cannot earn credit
   assert.match(report, /C 改口有效 0\/1/);
 });
 
+test('sound and movement must agree across the plan, raw attempt and observation', t => {
+  const report = replay(t, (observed, raw) => {
+    // D appears unselected in the observation, but the raw log says otherwise.
+    raw[4].movement = 'stay';
+  }, (raw, plan) => {
+    plan[0].sound = 'unspecified';
+    raw[0].sound = 'silent';
+    plan[2].movement = 'unspecified';
+    raw[2].movement = 'walk';
+  });
+  assert.match(report, /计划内两端逐条吻合 5\/8/);
+  assert.match(report, /主组首次有效 0\/50，前两批 0\/10，含 D 采纳 0\/60/);
+});
+
+test('even matching manual selections cannot earn first-attempt credit', t => {
+  const report = replay(t, undefined, (raw, plan) => {
+    for (const rows of [raw, plan]) {
+      rows[0].sound = '静音';
+      rows[2].movement = 'walk';
+      rows[4].movement = '不离座';
+    }
+  });
+  assert.match(report, /主组首次有效 0\/50，前两批 0\/10，含 D 采纳 0\/60/);
+  assert.match(report, /C 首次有效 0\/10，C 改口有效 0\/1/);
+});
+
+test('legacy omissions and explicit unspecified values represent the same defaults', t => {
+  const report = replay(t, observed => {
+    observed[0].sound = '未指定';
+    observed[2].movement = 'unspecified';
+  }, (raw, plan) => {
+    plan[0].movement = '未指定';
+    raw[0].sound = null;
+    raw[2].sound = 'unspecified';
+    raw[2].movement = null;
+  });
+  assert.match(report, /计划内两端逐条吻合 8\/8/);
+  assert.match(report, /主组首次有效 2\/50，前两批 2\/10，含 D 采纳 3\/60/);
+});
+
 test('unavailable files and out-of-directory references cannot serve as screenshots', t => {
   const report = replay(t, (observed, raw) => {
     for (const rows of [observed, raw]) {

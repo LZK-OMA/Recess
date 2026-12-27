@@ -144,6 +144,45 @@ final class PreviewAssistantTests: XCTestCase {
         XCTAssertEqual(interpret("我可以离座，想出去走走。", minutes: 15).plans.first, .walk)
     }
 
+    func testWalkingRefusalOverridesPermission() {
+        for phrase in ["我不想去散步", "不愿意去走走", "不打算去转转", "不太想去走两步"] {
+            let reply = interpret("可以离座，\(phrase)。", minutes: 5)
+            XCTAssertEqual(reply.movement, .stay, phrase)
+            XCTAssertFalse(reply.plans.contains(.walk), phrase)
+            XCTAssertFalse(reply.excludesStretch, phrase)
+        }
+        XCTAssertEqual(interpret("我可以离座，想去散步。").plans.first, .walk)
+        XCTAssertEqual(interpret("可以走动，想去散步。").plans.first, .walk)
+        XCTAssertNil(interpret("可以走动。").movement)
+        XCTAssertNil(interpret("可以散步。").movement)
+        XCTAssertEqual(interpret("我可以离座，想去散步。回来核对不想去散步的原因。").movement, .walk)
+    }
+
+    func testDistantViewRefusalIsHonoredInNotesAndCorrections() {
+        for phrase in ["眼睛酸但不方便远眺", "眼睛酸，我不想远眺", "眼睛酸，不能远眺", "眼睛酸，不要再远眺"] {
+            let reply = interpret(phrase)
+            XCTAssertTrue(reply.routineSignals.rejectsView, phrase)
+            XCTAssertFalse(reply.plans.contains(.view), phrase)
+            XCTAssertEqual(reply.card, ReturnCard(), phrase)
+        }
+        let changed = interpret("眼睛酸。", minutes: 5, correction: "改成三分钟，不方便远眺。")
+        XCTAssertEqual(changed.minutes, 3)
+        XCTAssertFalse(changed.plans.contains(.view))
+        XCTAssertEqual(interpret("眼睛酸，回来核对不方便远眺的原因。").plans.first, .view)
+        let allowed = interpret("眼睛酸想远眺一会儿。")
+        XCTAssertEqual(allowed.card, ReturnCard())
+        XCTAssertEqual(allowed.plans.first, .view)
+    }
+
+    func testPlannedCompletionIsNotRecordedAsProgress() {
+        for action in ["我计划写完实验报告", "计划先看完教材第 4 章", "我计划核对剩 3 行的数据"] {
+            XCTAssertEqual(interpret(action).card, ReturnCard(nextAction: action), action)
+        }
+        for fact in ["计划已经写完了", "计划书写好了", "我写完了学习计划", "计划完成了", "计划还没写完"] {
+            XCTAssertEqual(interpret(fact).card, ReturnCard(progress: fact), fact)
+        }
+    }
+
     func testSpokenDurationsRequireUnambiguousWholeBreakMinutes() {
         for phrase in ["只剩半分钟", "只剩两分钟半，不能离座", "改成 2 分钟 30 秒", "只休息三分钟又十秒"] {
             XCTAssertEqual(PreviewAssistant.requestedDuration(in: phrase), .invalid, phrase)

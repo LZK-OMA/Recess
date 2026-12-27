@@ -7,6 +7,26 @@ struct RestArchive: Codable, Equatable {
     var history: FeedbackHistory?
 }
 
+extension RestArchive {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        // Recover either independent section. When nothing survives, preserve
+        // the normal decoding error so the app can report an unreadable file.
+        do {
+            session = try box.decodeIfPresent(RestSession.self, forKey: .session)
+        } catch {
+            guard let ratings = try? box.decode(FeedbackHistory.self, forKey: .history) else { throw error }
+            history = ratings
+            return
+        }
+        do {
+            history = try box.decodeIfPresent(FeedbackHistory.self, forKey: .history)
+        } catch {
+            guard session != nil else { throw error }
+        }
+    }
+}
+
 struct RestStore {
     let file: URL
 

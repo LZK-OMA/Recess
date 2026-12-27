@@ -53,19 +53,21 @@ struct RestSession: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         minutes = try box.decode(Int.self, forKey: .minutes)
-        scene = try box.decodeIfPresent(RestScene.self, forKey: .scene)
         note = try box.decode(String.self, forKey: .note)
-        card = try box.decodeIfPresent(ReturnCard.self, forKey: .card)
-        feedback = try box.decodeIfPresent(Energy.self, forKey: .feedback)
         endAt = try box.decode(Date.self, forKey: .endAt)
         extensionMinutes = try box.decode(Int.self, forKey: .extensionMinutes)
+        // A damaged optional field must not discard the timer or its source note.
+        scene = try? box.decode(RestScene.self, forKey: .scene)
+        card = try? box.decode(ReturnCard.self, forKey: .card)
+        feedback = try? box.decode(Energy.self, forKey: .feedback)
         extensionEndedEarly = try? box.decode(Bool.self, forKey: .extensionEndedEarly)
         let savedFeelings = try? box.decode(Set<RestFeeling>.self, forKey: .feelings)
         feelings = savedFeelings ?? []
         let savedEarlyFinish = try? box.decode(Bool.self, forKey: .endedEarly)
         endedEarly = savedEarlyFinish
         let stored = try? box.decode(RestPlan.self, forKey: .plan)
-        let savedNeed = try box.decodeIfPresent(RestNeed.self, forKey: .need)
+        let savedNeed = try? box.decode(RestNeed.self, forKey: .need)
+        let unknownNeed = box.contains(.need) && savedNeed == nil
         let saved = try? box.decode(RestRoutine.self, forKey: .routine)
         let legacy = !box.contains(.feelings) && !box.contains(.routine) && !box.contains(.skips)
             && !box.contains(.endedEarly) && !box.contains(.allowsAmbientSound)
@@ -87,7 +89,7 @@ struct RestSession: Codable, Equatable {
             // Missing feelings in a modern snapshot could hide a second need.
             need = savedFeelings == nil ? nil : savedNeed
             allowsAmbientSound = stored != .guide && stored != .timer && savedEarlyFinish != nil
-                && savedNeed != .quiet && savedFeelings?.contains(.quiet) == false
+                && !unknownNeed && savedNeed != .quiet && savedFeelings?.contains(.quiet) == false
                 && (try? box.decode(Bool.self, forKey: .allowsAmbientSound)) == true
         } else {
             // Do not lose a valid note/deadline over a corrupt sequence or
@@ -106,8 +108,14 @@ struct RestSession: Codable, Equatable {
             && endAt > .distantPast && endAt < .distantFuture
     }
 
+    // An explicit finish survives a wall-clock rollback. An extension starts
+    // a new countdown, independent of how the original rest ended.
+    func hasEnded(at now: Date) -> Bool {
+        latestEndedEarly == true || now >= endAt
+    }
+
     func remaining(at now: Date) -> Int {
-        guard isValid, now < endAt else { return 0 }
+        guard isValid, !hasEnded(at: now) else { return 0 }
         return Int(endAt.timeIntervalSince(now).rounded(.up))
     }
 
@@ -131,7 +139,7 @@ struct RestSession: Codable, Equatable {
     }
 
     mutating func finishEarly(at now: Date) {
-        if now < endAt {
+        if !hasEnded(at: now) {
             endedEarly = true
             if extended { extensionEndedEarly = true }
             endAt = now
@@ -139,7 +147,7 @@ struct RestSession: Codable, Equatable {
     }
 
     mutating func extend(at now: Date) {
-        guard isValid, now >= endAt, !isExpired(at: now) else { return }
+        guard isValid, hasEnded(at: now), !isExpired(at: now) else { return }
         // 用户可能在到点很久后才回到结束页，延长从点击时开始。
         endAt = now.addingTimeInterval(60)
         extensionMinutes += 1

@@ -22,7 +22,7 @@ enum BreakDuration: Equatable {
 struct PreviewAssistant: RestAssistant {
     /// Only an unambiguous break clause may change a fresh five-minute draft.
     static func requestedDuration(in text: String) -> BreakDuration {
-        guard text.utf8.count <= 8192, text.contains("分钟") else { return .unspecified }
+        guard text.utf8.count <= AssistanceRequest.maxBytes, text.contains("分钟") else { return .unspecified }
         return ParsedNote(text).signals.duration
     }
 
@@ -45,6 +45,9 @@ struct PreviewAssistant: RestAssistant {
         selection.applyVerified(changes.routine)
         selection.minutes = correction?.signals.minutes ?? selection.minutes ?? original.signals.minutes
         selection.need = correction?.signals.need ?? selection.need ?? original.signals.need
+        if correction != nil, changes.need != .quiet, changes.movement == .walk || changes.guide == true {
+            selection.releaseTextQuietRestriction()
+        }
         if let movement = changes.movement ?? original.signals.movement,
            movement == .stay || !selection.movementChosen || correction?.signals.movement != nil {
             selection.canLeave = movement == .walk
@@ -131,7 +134,11 @@ private struct ParsedNote {
         text.matches(#"^(回来之后|回来后?|休息完|等会儿?|待会儿?)?再(说|决定|考虑)吧?$"#)
     }
 
-    private static let futureLead = #"^我?(稍后|待会儿?|等会儿?|打算|准备(?!好|工作|阶段))"#
+    private static let studyAction = #"(想|要)?(先|再|去|继续|接着)?(查|检查|检索|核对|复核|研究|搜索|搜|了解|记录|分析|复习|整理|阅读|重试|写完|写好|做完|看完|读完|改完|完成)"#
+    // “计划” can be the subject of a finished task (“计划完成了”).
+    // Treat it as an intention only when a study action and object follow.
+    private static let futureLead = #"^我?(稍后|待会儿?|等会儿?|打算|准备(?!好|工作|阶段)|计划(今天|明天|稍后)?(?="#
+        + studyAction + #"(?!了).))"#
 
     static func hasFutureLead(_ text: String) -> Bool {
         text.matches(futureLead)
@@ -140,8 +147,7 @@ private struct ParsedNote {
     private static func isPlannedTask(_ text: String) -> Bool {
         guard hasFutureLead(text) else { return false }
         // A future lead alone can also introduce a rest preference.
-        return isProgress(text)
-            || text.matches(futureLead + #"(想|要)?(先|再|去|继续|接着)?(查|检查|检索|核对|复核|研究|搜索|搜|了解|记录|分析|复习|整理|阅读|重试).+"#)
+        return isProgress(text) || text.matches(futureLead + studyAction + ".+")
     }
 
     /// A single unanswered question can legitimately produce no task. Mixed
@@ -277,7 +283,7 @@ struct RoutineSignals: Equatable {
     init(_ text: String = "") {
         guard !text.isEmpty else { return }
         for clause in ParsedNote.clauses(in: text) {
-            if clause.matches(#"(不想|不打算|不|不能|不要|不方便|没法|无法|别)(再)?(看(向)?远|往远处看|眺望)"#)
+            if clause.matches(#"(不想|不打算|不|不能|不要|不方便|没法|无法|别)(再)?(去)?(看(向)?远|往远处看|眺望|远眺)"#)
                 || clause.mentions("看不了远", "看不见远", "看不到远", "没有远景") {
                 rejectsView = true
             }
@@ -338,14 +344,16 @@ private struct BreakSignals {
         let uncertain = text.matches(#"(没(有)?|不是|未)(说|表示|确认)|不确定|不一定|未必|如果|假如"#)
         let personal = ParsedNote.clauses(in: text).filter(RoutineSignals.isPersonal).joined(separator: "，")
         let permission = personal.mentions("能出去", "可以出去", "能离座", "可以离座", "可以走动", "可以散步")
-        let walking = personal.mentions("走走", "走两步", "走动", "散步", "走一圈", "想走", "转转")
+        // “可以走动” and “可以散步” express permission alone. Only count
+        // a separate indication of intent, e.g. “可以走动，想去散步”.
+        let walking = personal.matches(#"走走|走两步|(?<!可以)(走动|散步)|走一圈|想走|转转"#)
         // Refusing activity also rules out stretching. Being unable to
         // leave the seat alone does not imply that preference.
         let refusal = #"(不|别|没法|没有|没打算|不打算|无法|禁止)(再|是|太)?很?(能|可以|方便|太想|想|愿意?|要)?再?"#
         let activity = #"(原地)?(活动|运动|舒展|伸展|拉伸|动(?=了|啊|吧|弹|一下|一动|身体|肩|手|腿|，|$))"#
         declinesActivity = text.matches(refusal + activity) || text.mentions("不想动", "不想走动")
         routine.rejectsMovement = declinesActivity
-        if declinesActivity || routine.watchingComputer == true || text.matches(refusal + "(走|离座|离开|出去|散步|动)")
+        if declinesActivity || routine.watchingComputer == true || text.matches(refusal + "(去)?(走|离座|离开|出去|散步|动|转转)")
             || text.mentions("原地", "没人看", "无人看", "无人照看", "没人照看", "在座位上", "看着电脑") {
             movement = .stay
         } else if !uncertain && permission && walking {

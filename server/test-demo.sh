@@ -40,6 +40,16 @@ else
         -only-testing:RecessTests/FeedbackHistoryTests
         -only-testing:RecessTests/VoiceInputTests
         -only-testing:RecessTests/AudioRoutePolicyTests
+        -only-testing:RecessTests/PreviewAssistantTests/testWalkingRefusalOverridesPermission
+        -only-testing:RecessTests/PreviewAssistantTests/testDistantViewRefusalIsHonoredInNotesAndCorrections
+        -only-testing:RecessTests/PreviewAssistantTests/testPlannedCompletionIsNotRecordedAsProgress
+        -only-testing:RecessTests/ValidationRegressionTests/testOnlineCorrectionsEnforceWalkingAndViewRefusals
+        -only-testing:RecessTests/ValidationRegressionTests/testOnlinePlannedCompletionRequiresNextAction
+        -only-testing:RecessTests/RestSessionTests/testDamagedOptionalFieldsPreserveTheRestAndOriginalNote
+        -only-testing:RecessTests/RestViewModelTests/testColdLaunchKeepsTheTimerAndCardIfFeedbackOrHistoryIsDamaged
+        -only-testing:RecessTests/RestViewModelTests/testFailedResultEditsPreserveTheOriginalAndAllowRetry
+        -only-testing:RecessTests/RestViewModelTests/testClockRollbackCannotRestartAnEarlyFinishOrBlockANewExtension
+        -only-testing:RecessTests/DeepSeekFlowTests/testOversizedCorrectionStaysEditableAndNeverUsesAnOldDurationSilently
         -only-testing:RecessTests/DeepSeekFlowTests/testPartialAIChoiceKeepsBothVerifiedNeedsWithoutLosingCardOrOverridingVeto
         -only-testing:RecessTests/DeepSeekFlowTests/testDefaultCanBePrefilledButExplicitFiveAndCancellationAreRespected
         -only-testing:RecessTests/DeepSeekFlowTests/testTwoMinuteCorrectionCanStartLocallyWithoutSendingIt

@@ -173,7 +173,7 @@ CLICKS=2
 cat "$OUT"/app-*.log "$OUT/relay.log" | node server/summarize.mjs --verify "$CLICKS"
 ```
 
-对账只用于串行、一直等到结果的前台测试。以实际点击数为独立参照，核对代理条数、App 发送与终态、子码和回退可见时间。两边总数相同仍要按顺序核对。整次漏记、重复、顺序错误或回退缺少可见时间时，命令会以非零状态退出。对账通过只能说明这些事件一致，仍需查看耗时和截图判断方案、学习记录和 3 秒目标。
+对账只用于串行、一直等到结果的前台测试。以实际点击数为独立参照，核对代理条数、App 发送与终态、子码和回退可见时间。按顺序配对时，若 App 已收到代理回复，代理总耗时应落在 App 的 `analyze` 到 `terminal` 时间内，允许 1 毫秒取整误差。客户端自行超时或中断时，代理可能稍后才结束。漏记、重复、配对结果或耗时矛盾、回退缺少可见时间时，命令会以非零状态退出。匿名记录无法识别结果和耗时均相容的两次请求互换，仍需查看耗时和截图判断方案、学习记录和 3 秒目标。
 
 主动跳过、调整留言或取消可能使请求没有终态，应单独记录。只做分布统计时仍可分别运行 `node server/summarize.mjs` 读取各份日志。授权页取消无发送，不能凭空日志证明采集正常。
 
@@ -293,6 +293,7 @@ node server/summarize.mjs < "$probeLog"
 在仓库根目录执行 `node server/audit.mjs /path/to/Recess-Test-R6-f72cc56`，传入包含 `results/` 的内层目录。只读第五轮和第六轮格式的测试包。沿用格式时，保留以下材料。
 
 - `results/plan.json`、`raw-attempts.jsonl`、`real-observations.jsonl`、`probe-observations.jsonl`（均在 `results/` 内）。预定十批用 `B01-A` 至 `B10-F` 和每批 `C-1M` 的唯一编号，追加尝试另设编号。
+- 计划、原始记录和观察记录中的 `sound` 与 `movement` 应一致。旧记录缺项、`null`、`unspecified` 和「未指定」均按默认值处理。即使三份记录一致，手选声音或离座条件的样本也不计入正式组首次有效数。
 - 各时段的 `logs/diagnostics/S*-app.log`（数字时间戳及 App 事件）、`S*-relay.log`、`S*-errors.log` 和 `logs/probe/S*-probe.log`。保留代理原始行号和完整计时对象，按实际 `timeoutMs` 分组。仅在旧版错误日志与两份逐条记录吻合时核实 `plans` 或 `conditions`。实验记录的 `actualCommand`、`sample` 应取自对应行的实发命令，不得用预排计划补齐。
 - `screenshots/real/` 中与逐条记录对应的非空截图。脚本核对计划、实际发送、两端终态、语义标记、标准卡片完整分句和页面文字。缺项、重复或无法对齐的记录不补分。页面文字比对忽略空白，截图只检查文件存在且非空。人工仍须核对截图、语义和限制，模拟响应与界面操作另行验收。
 

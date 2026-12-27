@@ -382,6 +382,110 @@ final class RoutineTests: XCTestCase {
     }
 
     @MainActor
+    func testExplicitPreferenceReplacesOnlyTheConfirmedQuietRestriction() async throws {
+        for walk in [true, false] {
+            let model = launch()
+            model.previewMode = .local
+            model.editNote("只想安静坐着，不想活动，不方便远眺。")
+            model.suggest()
+            try await settle(model)
+            XCTAssertTrue(model.isPreview)
+            model.changeConditions()
+            model.editNote("")
+            model.clearFeelings()
+            model.chooseMinutes(5)
+            model.setGuide(false)
+            model.setMovement(leave: false, walk: false)
+            XCTAssertEqual(model.conditions.offers, [.quiet])
+            if walk {
+                model.setMovement(leave: true, walk: false)
+                XCTAssertEqual(model.conditions.offers, [.quiet])
+                model.setMovement(leave: true, walk: true)
+            } else {
+                model.setGuide(true)
+            }
+            XCTAssertEqual(model.plan, walk ? .walk : .guide)
+            XCTAssertFalse(model.conditions.quietRequested)
+            XCTAssertEqual(model.conditions.canLeave, walk)
+            XCTAssertEqual(model.conditions.wantsGuide, !walk)
+            XCTAssertTrue(model.conditions.excludesStretch)
+            XCTAssertTrue(model.conditions.excludesView)
+            model.start()
+            XCTAssertEqual(model.session?.plan, walk ? .walk : .guide)
+            model.finishEarly()
+            model.leave()
+        }
+    }
+
+    @MainActor
+    func testExplicitCorrectionCanReplaceQuietButPermissionAloneCannot() async throws {
+        for online in [true, false] {
+            let model = launch()
+            model.editNote("只想安静坐着。回来核对接口。")
+            if online {
+                model.requestDeepSeek()
+                model.sendOnce(try XCTUnwrap(model.consent?.id))
+            } else {
+                model.previewMode = .local
+                model.suggest()
+            }
+            try await settle(model)
+            XCTAssertEqual(model.conditions.offers, [.quiet])
+            for permission in ["可以离座", "可以走动", "可以散步"] {
+                model.correct("改成三分钟，\(permission)。")
+                if online { model.sendOnce(try XCTUnwrap(model.consent?.id)) }
+                try await settle(model)
+                XCTAssertEqual(model.conditions.offers, [.quiet], permission)
+                XCTAssertEqual(model.conditions.minutes, 3)
+            }
+            model.correct("我可以离座，想去散步。")
+            if online {
+                let first = try XCTUnwrap(model.consent?.id)
+                model.dismissConsent()
+                model.sendOnce(first)
+                XCTAssertEqual(model.conditions.offers, [.quiet])
+                model.correct("我可以离座，想去散步。")
+                model.sendOnce(try XCTUnwrap(model.consent?.id))
+            }
+            try await settle(model)
+            XCTAssertEqual(model.plan, .walk)
+            XCTAssertFalse(model.conditions.wantsGuide)
+            XCTAssertEqual(model.returnCard, ReturnCard(nextAction: "核对接口"))
+        }
+    }
+
+    @MainActor
+    func testAddingStretchSelectsItEvenWhenTheBreakIsTooShortForASplit() async throws {
+        for minutes in [2, 3] {
+            for online in [false, true] {
+                let model = launch()
+                model.chooseMinutes(minutes)
+                model.editNote("回来核对接口。")
+                if online {
+                    model.requestDeepSeek()
+                    model.sendOnce(try XCTUnwrap(model.consent?.id))
+                } else {
+                    model.previewMode = .local
+                    model.suggest()
+                }
+                try await settle(model)
+                XCTAssertEqual(model.plan, .quiet)
+                XCTAssertTrue(model.canAddFeeling(.stiff))
+                model.addFeeling(.stiff)
+                XCTAssertEqual(model.routine, .single(.ease, minutes: minutes))
+                XCTAssertFalse(model.canAddFeeling(.stiff))
+                XCTAssertFalse(model.preparing)
+                XCTAssertNil(model.consent)
+                model.start()
+                XCTAssertEqual(model.session?.plan, .ease)
+                XCTAssertEqual(model.returnCard, ReturnCard(nextAction: "核对接口"))
+                model.finishEarly()
+                model.leave()
+            }
+        }
+    }
+
+    @MainActor
     func testManualAdditionsOverrideAnEarlierSuggestionWithoutResendingOrLosingTheCard() async throws {
         let model = launch()
         model.previewMode = .local

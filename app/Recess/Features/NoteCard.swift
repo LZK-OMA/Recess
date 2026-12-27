@@ -195,6 +195,7 @@ private struct NoteEditor: View {
     @State private var value: String
     @State private var nextAction: String
     @State private var progress: String
+    @State private var saveError: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @FocusState private var focused: Field?
@@ -251,6 +252,13 @@ private struct NoteEditor: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading) {
+                if let saveError {
+                    Text(saveError)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal)
+                        .accessibilityIdentifier("note.saveError")
+                }
                 if target == .card {
                     Form {
                         cardField(.nextAction, title: "休息后先做什么？", text: $nextAction)
@@ -290,12 +298,16 @@ private struct NoteEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        if target == .card {
-                            model.editCard(ReturnCard(progress: progress, nextAction: nextAction))
-                            onCardSaved()
-                        } else if value != original {
-                            model.editNote(value)
+                        let saved = target == .card
+                            ? model.editCard(ReturnCard(progress: progress, nextAction: nextAction))
+                            : value == original || model.editNote(value)
+                        guard saved else {
+                            // Keep the editor's draft and show the error in this sheet.
+                            saveError = model.errorMessage ?? "本次记录已失效，无法保存。"
+                            model.errorMessage = nil
+                            return
                         }
+                        if target == .card { onCardSaved() }
                         dismiss()
                     }
                     .disabled(target == .original && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

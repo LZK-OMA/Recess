@@ -9,6 +9,9 @@ const count = (rows, match) => rows.filter(match).length;
 const accepted = code => ['acceptedCard', 'acceptedNoTask', 'preservedManual'].includes(code);
 const normalize = text => (text ?? '').replace(/\s/g, '');
 const visible = (lines, text) => !!normalize(text) && normalize(lines?.join('')).includes(normalize(text));
+// Older captures omit defaults. New captures can use the wire value or the consent label.
+const preference = value => value == null || value === 'unspecified' || value === '未指定' ? null : value;
+const samePreferences = (a, b) => ['sound', 'movement'].every(key => preference(a[key]) === preference(b[key]));
 const batches = Array.from({ length: 10 }, (_, i) => 'B' + String(i + 1).padStart(2, '0'));
 const standard = batches.flatMap((batch, i) =>
   [...(i % 2 ? 'FEDCBA' : 'ABCDEF')].map(sample => batch + '-' + sample));
@@ -174,7 +177,8 @@ function audit(root) {
           Number(terminal[1]) !== row.appTerminalAt || terminal[2] !== row.appCode ||
           !equal(row.timing, timing) || row.adopted !== accepted(row.appCode) ||
           (row.adopted && timing.outcome !== 'ok') ||
-          ['need', 'sound', 'reviewSubcode', 'proxyError', 'relayErrorLines']
+          !samePreferences(source, row) ||
+          ['need', 'reviewSubcode', 'proxyError', 'relayErrorLines']
             .some(k => !equal(source[k] ?? null, row[k] ?? null)) ||
           ['session', 'sample', 'group', 'first', 'batch', 'note', 'minutes', 'scene', 'sent',
             'appCode', 'appTerminalAt', 'proxyLine', 'timing', 'plan', 'screenshots', 'resultLines',
@@ -182,12 +186,13 @@ function audit(root) {
             .some(k => !equal(source[k], row[k]))) continue;
       const checked = { ...row, rejection: rejection(row, legacy) };
       if (!ids.has(row.id)) additional.push(checked);
-      else if (planned && ['sample', 'session', 'group', 'batch', 'first', 'minutes', 'scene', 'note',
+      else if (planned && samePreferences(planned, row) &&
+        ['sample', 'session', 'group', 'batch', 'first', 'minutes', 'scene', 'note',
         'need', 'manualCard', 'correction'].every(k => (planned[k] ?? null) === (row[k] ?? null))) {
         verified.set(row.id, checked);
       }
     }
-    const main = tasks.map(id => verified.get(id)).filter(row => row?.session === session);
+    const main = tasks.map(first).filter(row => row?.session === session);
     const times = records.map(x => x.timing);
     report.push(`${session} 主组超时 ${count(main, x => x.timing.outcome === 'timeout')}/${main.length}，` +
       `全部超时 ${count(times, t => t.outcome === 'timeout')}/${times.length}，最长连续 ${longest} 次${timeoutStages(times)}，` +
@@ -228,6 +233,7 @@ function audit(root) {
   function first(id) {
     const row = verified.get(id);
     return sameSample(row) && row.first === true && row.group === 'batch' && row.need == null &&
+      preference(row.sound) === null && preference(row.movement) === null &&
       id === row.batch + '-' + row.sample ? row : null;
   }
   function effective(row) {

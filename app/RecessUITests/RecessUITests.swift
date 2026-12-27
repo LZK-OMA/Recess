@@ -760,6 +760,26 @@ final class RecessUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[note].waitForExistence(timeout: 5))
     }
 
+    #if DEBUG
+    @MainActor
+    func testResultEditorRetainsDraftAfterWriteFailureAndRetries() throws {
+        let app = launchClean(failResultEdit: true)
+        startSampleG(in: app)
+        tap("resting.finish", in: app)
+        tap("card.edit", in: app)
+        let next = "核对第二列"
+        try typeCardText(next, into: "nextAction", in: app)
+        tap("card.save", in: app)
+        XCTAssertTrue(app.staticTexts["note.saveError"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textViews["card.nextAction"].value as? String, next)
+        saveCard(in: app, expecting: [next], original: note)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts[next].waitForExistence(timeout: 5))
+        assertOriginal(note, in: app)
+    }
+    #endif
+
     @MainActor
     func testTimerOnlySkipsConfirmationAndLeavesNoTask() {
         let app = launchClean()
@@ -889,14 +909,16 @@ private extension RecessUITests {
         assertOriginal(original, in: app)
     }
 
-    func launchClean() -> XCUIApplication {
+    func launchClean(failResultEdit: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         let reset = "-recess-ui-testing-reset"
+        let failure = "-recess-fail-result-edit"
         app.launchArguments += ["-recess-ui-testing", reset]
+        if failResultEdit { app.launchArguments.append(failure) }
         app.launch()
         // A second launch within this test must read the original persisted session.
-        app.launchArguments.removeAll { $0 == reset }
+        app.launchArguments.removeAll { $0 == reset || $0 == failure }
         return app
     }
 

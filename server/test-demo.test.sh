@@ -70,6 +70,12 @@ grep -q 'DEVELOPER_DIR' "$work/preflight.log"
 echo 'ok missing_simctl'
 run_case default 0 'ordinary=0 fallback=0' pass 0 "$four"
 grep -q 'testDebugTraceIsVisibleBeforeClosingAfterConsecutiveRequestsAndRelaunch' "$TMPDIR/calls"
+grep -q 'testWalkingRefusalOverridesPermission' "$TMPDIR/calls"
+grep -q 'testOnlinePlannedCompletionRequiresNextAction' "$TMPDIR/calls"
+grep -q 'testColdLaunchKeepsTheTimerAndCardIfFeedbackOrHistoryIsDamaged' "$TMPDIR/calls"
+grep -q 'testFailedResultEditsPreserveTheOriginalAndAllowRetry' "$TMPDIR/calls"
+grep -q 'testClockRollbackCannotRestartAnEarlyFinishOrBlockANewExtension' "$TMPDIR/calls"
+grep -q 'testOversizedCorrectionStaysEditableAndNeverUsesAnOldDurationSilently' "$TMPDIR/calls"
 if grep -q 'RECESS_REQUIRE_SOFTWARE_KEYBOARD' "$TMPDIR/calls"; then exit 1; fi
 grep -q 'testOutOfRangeOrFractionalTimeCannotReuseTheDefault' "$TMPDIR/calls"
 grep -q 'testCancelledConsentKeepsBothManualFieldsOfflineUntilResume' "$TMPDIR/calls"

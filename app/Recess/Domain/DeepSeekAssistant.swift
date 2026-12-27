@@ -64,7 +64,7 @@ struct DeepSeekAssistant: RestAssistant {
             correction: input.correction
         )
         let body = try JSONEncoder().encode(payload)
-        guard body.count <= 8192 else { throw Failure.tooLong }
+        guard body.count <= AssistanceRequest.maxBytes else { throw Failure.tooLong }
         #if RECESS_FIXTURE
         let relay = URL(string: "http://127.0.0.1:18787/v1/rest")!
         #else

@@ -317,17 +317,17 @@ struct HomeView: View {
             }
             .accessibilityIdentifier("home.scene")
             Menu {
-                Button("不离座") { setMovement(leave: false, walk: false) }
-                Button("可以离座") { setMovement(leave: true, walk: false) }
-                Button("可以离座，想走走") { setMovement(leave: true, walk: true) }
+                Button("不离座") { model.setMovement(leave: false, walk: false) }
+                Button("可以离座") { model.setMovement(leave: true, walk: false) }
+                Button("可以离座，想走走") { model.setMovement(leave: true, walk: true) }
                     .disabled(!model.draft.supportsWalk)
             } label: {
                 condition("离座", model.draft.wantsWalk ? "可以离座，想走走" : model.draft.canLeave ? "可以离座" : "不离座", "chair")
             }
             .accessibilityIdentifier("home.movement")
             Menu {
-                Button("静音") { setGuide(false) }
-                Button("语音引导（需耳机）") { setGuide(true) }
+                Button("静音") { model.setGuide(false) }
+                Button("语音引导（需耳机）") { model.setGuide(true) }
                     .disabled(!RestPlan.guide.supports(minutes: model.draft.minutes ?? 0))
             } label: {
                 condition("声音", model.draft.wantsGuide ? "语音引导（需耳机）" : "静音", "headphones")
@@ -356,23 +356,6 @@ struct HomeView: View {
         }
         .frame(minHeight: 44).font(.subheadline.weight(.medium))
         .contentShape(Rectangle())
-    }
-
-    private func setMovement(leave: Bool, walk: Bool) {
-        var draft = model.draft
-        draft.canLeave = leave
-        draft.wantsWalk = walk
-        // An explicit request to walk need not undo a refusal to stretch.
-        if walk { draft.declinedExercise = false }
-        draft.movementChosen = true
-        model.draft = draft
-    }
-
-    private func setGuide(_ enabled: Bool) {
-        var draft = model.draft
-        draft.wantsGuide = enabled
-        draft.soundChosen = true
-        model.draft = draft
     }
 
     private func feelings(width: CGFloat) -> some View {

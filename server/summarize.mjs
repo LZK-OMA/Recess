@@ -127,7 +127,8 @@ function verify(expected, attempts, relay) {
     return fail(`日志数量不一致。${totals}。请检查漏记、取消或额外请求。`);
   }
   for (const [i, attempt] of attempts.entries()) {
-    const { code, terminal, localVisible, review } = attempt;
+    const { code, analyze, terminal, localVisible, review } = attempt;
+    const { outcome, totalMs } = relay[i];
     const error = message => fail(`第 ${i + 1} 次${message}。${totals}。`);
     if (!code || terminal === undefined) return error('缺少终态，请单列中途取消或漏记');
     const reason = /^rejected\.(sound|progress|action)Mismatch$/.exec(code)?.[1];
@@ -136,10 +137,19 @@ function verify(expected, attempts, relay) {
     if (fallback !== (localVisible !== undefined)) {
       return error(fallback ? '缺少回退可见时间' : '多出回退可见时间');
     }
-    if ((accepted.has(code) || code.startsWith('rejected.')) && relay[i] !== 'ok' ||
-        code === 'relayTimeout' && relay[i] !== 'timeout' ||
-        code === 'relayFailure' && relay[i] !== 'failed') {
+    const receivedReply = accepted.has(code) || code.startsWith('rejected.') ||
+      ['noChanges', 'unsupportedDuration', 'decodingFailure'].includes(code);
+    if (receivedReply && outcome !== 'ok' ||
+        code === 'relayTimeout' && outcome !== 'timeout' ||
+        code === 'relayFailure' && outcome !== 'failed') {
       return error('代理与 App 结果不匹配，请检查顺序');
+    }
+    // A response must fit between analyze and terminal. App timestamps truncate
+    // milliseconds and relay totals round, so allow one millisecond of slack.
+    // Client deadlines and transport errors may precede the end of relay work.
+    if ((receivedReply || code === 'relayTimeout' || code === 'relayFailure') &&
+        totalMs > terminal - analyze + 1) {
+      return error('代理耗时超过 App 等待回复的时间，请检查顺序');
     }
   }
   console.log(`日志对账通过。${totals}，采纳 ${attempts.filter(a => accepted.has(a.code)).length} 次，` +
@@ -210,7 +220,7 @@ async function main() {
     const { row, times, control } = sample;
     if (strict) {
       if (control || row.gap === 'overlap') return fail(`第 ${line} 行不属于串行 App 测试，未生成统计。`);
-      relay.push(row.outcome);
+      relay.push({ outcome: row.outcome, totalMs: row.totalMs });
     }
     if (!groups.has(row.timeoutMs)) groups.set(row.timeoutMs, newGroup());
     const g = groups.get(row.timeoutMs);

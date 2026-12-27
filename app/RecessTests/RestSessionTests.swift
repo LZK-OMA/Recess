@@ -209,6 +209,29 @@ final class RestSessionTests: XCTestCase {
         }
     }
 
+    func testDamagedOptionalFieldsPreserveTheRestAndOriginalNote() throws {
+        let draft = RestDraft(minutes: 5, scene: .library, need: .stiff, note: "回来核对表格", isPersonalNote: true)
+        var session = try XCTUnwrap(RestSession(draft: draft, plan: .ease, now: start))
+        session.card = ReturnCard(nextAction: "核对表格")
+        session.feedback = .better
+        let data = try JSONEncoder().encode(session)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for key in ["scene", "need", "card", "feedback"] {
+            var damaged = saved
+            damaged[key] = "unknown"
+            let decoded = try JSONDecoder().decode(RestSession.self, from: JSONSerialization.data(withJSONObject: damaged))
+            XCTAssertTrue(decoded.isValid, key)
+            XCTAssertEqual(decoded.endAt, session.endAt, key)
+            XCTAssertEqual(decoded.note, session.note, key)
+            XCTAssertEqual(decoded.routine, session.routine, key)
+            XCTAssertEqual(decoded.scene, key == "scene" ? nil : session.scene, key)
+            XCTAssertEqual(decoded.need, key == "need" ? nil : session.need, key)
+            XCTAssertEqual(decoded.card, key == "card" ? nil : session.card, key)
+            XCTAssertEqual(decoded.feedback, key == "feedback" ? nil : session.feedback, key)
+            if key == "need" { XCTAssertFalse(decoded.allowsAmbientSound) }
+        }
+    }
+
     func testSampleGRestoresOriginalMessageThroughBackgroundAndExtension() throws {
         let rawNote = "别开声音。回来核对表格第二列。"
         let draft = RestDraft(minutes: 1, scene: .library, note: rawNote)

@@ -284,6 +284,36 @@ final class RestViewModelTests: XCTestCase {
         XCTAssertNil(try store.read().session)
     }
 
+    func testClockRollbackCannotRestartAnEarlyFinishOrBlockANewExtension() throws {
+        var model = launch()
+        model.draft = sampleG
+        model.start()
+        for _ in 0..<2 {
+            now.addTimeInterval(8)
+            model.finishEarly()
+            XCTAssertEqual(model.page, .result)
+            now.addTimeInterval(-60)
+            model.refresh()
+            XCTAssertEqual(model.page, .result)
+            XCTAssertNil(model.reminderDate)
+            model = launch()
+            XCTAssertEqual(model.page, .result)
+            XCTAssertEqual(model.session?.remaining(at: now), 0)
+            XCTAssertNil(model.reminderDate)
+
+            model.extend()
+            model = launch()
+            XCTAssertEqual(model.page, .resting)
+            XCTAssertEqual(model.reminderDate, now.addingTimeInterval(60))
+            XCTAssertEqual(model.session?.remaining(at: now), 60)
+            XCTAssertEqual(model.session?.note, sampleG.note)
+        }
+        now.addTimeInterval(60)
+        model.refresh()
+        XCTAssertEqual(model.page, .result)
+        XCTAssertEqual(model.session?.latestEndedEarly, false)
+    }
+
     func testEarlyFinishExpiresOnColdLaunchExactlyOneDayAfterTap() throws {
         var model = launch()
         model.setPersonalization(true)
@@ -305,6 +335,71 @@ final class RestViewModelTests: XCTestCase {
         XCTAssertNil(model.session)
         XCTAssertTrue(model.personalized)
         XCTAssertNil(try store.read().session)
+    }
+
+    func testColdLaunchKeepsTheTimerAndCardIfFeedbackOrHistoryIsDamaged() throws {
+        let model = launch()
+        model.setPersonalization(true)
+        model.draft = sampleG
+        model.suggest()
+        let card = ReturnCard(nextAction: "核对表格第二列")
+        model.editCard(card)
+        model.start()
+        let data = try Data(contentsOf: store.file)
+        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for field in ["feedback", "history"] {
+            var archive = original
+            if field == "feedback" {
+                var rest = try XCTUnwrap(archive["session"] as? [String: Any])
+                rest[field] = "unknown"
+                archive["session"] = rest
+            } else {
+                archive[field] = []
+            }
+            try JSONSerialization.data(withJSONObject: archive).write(to: store.file)
+            let recovered = launch()
+            XCTAssertEqual(recovered.page, .resting)
+            XCTAssertEqual(recovered.reminderDate, now.addingTimeInterval(60))
+            XCTAssertEqual(recovered.session?.note, sampleG.note)
+            XCTAssertEqual(recovered.returnCard, card)
+            XCTAssertNil(recovered.session?.feedback)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: store.file.path))
+            recovered.finishEarly()
+            XCTAssertEqual(launch().returnCard, card)
+        }
+    }
+
+    func testFailedResultEditsPreserveTheOriginalAndAllowRetry() throws {
+        let model = launch()
+        model.draft = sampleG
+        model.suggest()
+        let original = ReturnCard(nextAction: "核对表格第二列")
+        model.editCard(original)
+        model.start()
+        model.finishEarly()
+        let before = try store.read()
+        let revised = ReturnCard(nextAction: "核对表格第三列")
+        let manager = FileManager.default
+        let backup = directory.appendingPathComponent("original.json")
+        // A directory at the snapshot path reliably fails an atomic file write.
+        try manager.moveItem(at: store.file, to: backup)
+        try manager.createDirectory(at: store.file, withIntermediateDirectories: false)
+        XCTAssertFalse(model.editCard(revised))
+        XCTAssertNotNil(model.errorMessage)
+        model.errorMessage = nil
+        XCTAssertFalse(model.editNote("新的留言"))
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.session, before.session)
+        XCTAssertEqual(model.page, .result)
+        try manager.removeItem(at: store.file)
+        try manager.moveItem(at: backup, to: store.file)
+        XCTAssertEqual(try store.read(), before)
+        model.errorMessage = nil
+        XCTAssertTrue(model.editCard(revised))
+        XCTAssertEqual(launch().returnCard, revised)
+        XCTAssertTrue(model.editNote("新的留言"))
+        XCTAssertEqual(launch().session?.note, "新的留言")
+        XCTAssertNil(launch().returnCard)
     }
 
     func testEditsAndDeletionSurviveRestartWithoutClosingSession() {

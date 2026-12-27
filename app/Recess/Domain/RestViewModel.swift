@@ -23,6 +23,7 @@ final class RestViewModel {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     #if DEBUG
+    @ObservationIgnored var failNextResultEditForTesting = false
     @ObservationIgnored private(set) var lastReviewCode: String?
     @ObservationIgnored private(set) var lastProgressIssue: SuggestionRejection.ProgressIssue?
     @ObservationIgnored private(set) var lastActionIssue: SuggestionRejection.ActionIssue?
@@ -185,6 +186,29 @@ final class RestViewModel {
         draft = updated
     }
 
+    func setMovement(leave: Bool, walk: Bool) {
+        guard page == .home, !walk || (leave && draft.supportsWalk) else { return }
+        var updated = draft
+        updated.canLeave = leave
+        updated.wantsWalk = walk
+        if walk {
+            updated.releaseTextQuietRestriction()
+            // Walking does not imply permission to stretch.
+            updated.declinedExercise = false
+        }
+        updated.movementChosen = true
+        draft = updated
+    }
+
+    func setGuide(_ enabled: Bool) {
+        guard page == .home, !enabled || RestPlan.guide.supports(minutes: draft.minutes ?? 0) else { return }
+        var updated = draft
+        if enabled { updated.releaseTextQuietRestriction() }
+        updated.wantsGuide = enabled
+        updated.soundChosen = true
+        draft = updated
+    }
+
     func toggleFeeling(_ feeling: RestFeeling) {
         guard page == .home else { return }
         var selected = draft.feelings
@@ -238,7 +262,13 @@ final class RestViewModel {
             selection.setFeelings(selection.feelings.union([feeling]))
             if existing && !selection.feelings.contains(.stiff) { selection.verifiedStiffness = true }
         }
-        if feeling == .eyes, conditions.combination == nil, options.contains(.view) { plan = .view }
+        // A new choice on the confirmation page outranks the earlier suggestion.
+        // Short breaks can fit a single stretch even without a quiet tail.
+        if feeling == .stiff, options.contains(.ease) {
+            plan = .ease
+        } else if feeling == .eyes, conditions.combination == nil, options.contains(.view) {
+            plan = .view
+        }
     }
 
     func chooseQuiet() {
@@ -332,7 +362,7 @@ final class RestViewModel {
         // should outlive that interpretation if the text is edited or removed.
         var updated = request.correction == nil ? request.draft : draft
         let text = request.correction ?? request.draft.note
-        guard text.utf8.count <= 8192 else { return updated }
+        guard text.utf8.count <= AssistanceRequest.maxBytes else { return updated }
         let limits = PreviewAssistant().interpret(AssistanceRequest(draft: RestDraft(note: text)))
         if request.correction != nil {
             if let minutes = limits.minutes {
@@ -409,9 +439,16 @@ final class RestViewModel {
         }
     }
 
-    func correct(_ input: String) {
+    @discardableResult
+    func correct(_ input: String) -> Bool {
         let correction = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard page == .confirm, isPreview, !correction.isEmpty, !preparing, consent == nil else { return }
+        guard page == .confirm, isPreview, !correction.isEmpty, !preparing, consent == nil else { return false }
+        // Both paths must be able to check the entire correction before it is
+        // offered for confirmation. A truncated prefix could omit a veto.
+        guard correction.utf8.count <= AssistanceRequest.maxBytes else {
+            previewNotice = AssistanceRequest.correctionTooLong
+            return false
+        }
         var current = conditions
         current.resetSchedule()
         current.note = draft.note
@@ -423,6 +460,7 @@ final class RestViewModel {
             // even if they happen before the analysis task gets to run.
             analyze(request)
         }
+        return true
     }
 
     /// The three seconds start at the send tap and include showing the
@@ -514,6 +552,7 @@ final class RestViewModel {
             // A note can authorize a suggestion for this review, but cannot
             // silently opt the local draft into moving, sound or new feelings.
             var local = draft
+            local.quietOnly = checked.conditions.quietOnly
             local.excludesView = checked.conditions.excludesView
             local.excludesStretch = checked.conditions.excludesStretch
             if !checked.conditions.canLeave && local.canLeave {
@@ -669,7 +708,7 @@ final class RestViewModel {
             if !save(next) { archive = next }
             resetHome()
         } else {
-            page = session.endAt > time ? .resting : .result
+            page = session.hasEnded(at: time) ? .result : .resting
         }
     }
 
@@ -695,37 +734,41 @@ final class RestViewModel {
         if save(next) { refresh() }
     }
 
-    func editNote(_ text: String) {
+    @discardableResult
+    func editNote(_ text: String) -> Bool {
         let note = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
         if page == .confirm || page == .home {
             draft.note = note
             if page == .confirm && !options.contains(plan) {
                 plan = options.first ?? .quiet
             }
+            return true
         } else {
             refresh()
-            guard session != nil else { return }
+            guard session != nil else { return false }
             var next = archive
             next.session?.note = note
             next.session?.card = nil
-            save(next)
+            return save(next)
         }
     }
 
-    func editCard(_ card: ReturnCard) {
+    @discardableResult
+    func editCard(_ card: ReturnCard) -> Bool {
         if page == .confirm && draft.hasNote {
             if preparing { keepOriginal() } else { dismissConsent() }
             // A saved edit supersedes any notice about the previous card.
             previewNotice = nil
             hasManualCard = true
             draftCard = card.isEmpty ? nil : card
-        } else if page == .result {
-            refresh()
-            guard page == .result, session?.note.isEmpty == false else { return }
-            var next = archive
-            next.session?.card = card.isEmpty ? nil : card
-            save(next)
+            return true
         }
+        guard page == .result else { return false }
+        refresh()
+        guard page == .result, session?.note.isEmpty == false else { return false }
+        var next = archive
+        next.session?.card = card.isEmpty ? nil : card
+        return save(next)
     }
 
     func rate(_ energy: Energy) {
@@ -771,6 +814,13 @@ final class RestViewModel {
     @discardableResult
     private func save(_ next: RestArchive) -> Bool {
         do {
+            #if DEBUG
+            if failNextResultEditForTesting, page == .result, let edited = next.session,
+               edited.card != session?.card || edited.note != session?.note {
+                failNextResultEditForTesting = false
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            #endif
             try store.write(next)
             archive = next
             return true

@@ -480,6 +480,42 @@ final class DeepSeekFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testOversizedCorrectionStaysEditableAndNeverUsesAnOldDurationSilently() async throws {
+        let spy = RecordingCloud()
+        let text = "只剩一分钟，也不能出去了。" + String(repeating: "字", count: 2800)
+        for online in [true, false] {
+            let model = RestViewModel(store: store, cloud: spy)
+            model.draft = sample
+            if online {
+                try await submitDraft(model)
+            } else {
+                model.previewMode = .local
+                model.suggest()
+                try await settle(model)
+            }
+            model.editCard(readingCard)
+            XCTAssertFalse(model.correct(text))
+            XCTAssertNil(model.consent?.id)
+            XCTAssertFalse(model.preparing)
+            XCTAssertTrue(model.previewNotice?.contains("太长") == true)
+            XCTAssertEqual(model.conditions.minutes, 5)
+            XCTAssertEqual(model.plan, .walk)
+            XCTAssertEqual(model.returnCard, readingCard)
+            guard model.consent == nil, !model.preparing else { continue }
+
+            model.correct("只剩一分钟，也不能出去了。")
+            if online { model.stayLocal(try XCTUnwrap(model.consent?.id)) }
+            try await settle(model)
+            XCTAssertEqual(model.conditions.minutes, 1)
+            XCTAssertFalse(model.conditions.canLeave)
+            XCTAssertEqual(model.returnCard, readingCard)
+            XCTAssertNil(model.previewNotice)
+        }
+        let calls = await spy.calls
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    @MainActor
     func testTwoMinuteCorrectionCanStartLocallyWithoutSendingIt() async throws {
         let spy = RecordingCloud()
         let model = RestViewModel(store: store, cloud: spy)

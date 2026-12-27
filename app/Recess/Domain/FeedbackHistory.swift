@@ -42,7 +42,7 @@ struct FeedbackHistory: Codable, Equatable {
     var combinationCount: Int { records.values.reduce(0) { $0 + $1.filter { $0.routine.isCombination }.count } }
 
     mutating func record(_ session: RestSession, at now: Date = Date()) {
-        guard session.isValid, now >= session.endAt, let feedback = session.feedback else { return }
+        guard session.isValid, session.hasEnded(at: now), let feedback = session.feedback else { return }
         var feelings = session.feelings
         // Single-plan sessions from before the buttons only carry a need.
         if let need = session.need { feelings.insert(need.feeling) }
@@ -108,6 +108,22 @@ struct FeedbackHistory: Codable, Equatable {
         init(from decoder: Decoder) { value = try? Value(from: decoder) }
     }
 
+    // Codable writes a dictionary with structured keys as alternating keys
+    // and values. Always consume the whole pair, even for an unknown context.
+    private struct SavedGroups<Key: Decodable, Rating: Decodable>: Decodable {
+        var pairs: [(Key, [Saved<Rating>])] = []
+
+        init(from decoder: Decoder) throws {
+            var list = try decoder.unkeyedContainer()
+            while !list.isAtEnd {
+                let key = try list.decode(Saved<Key>.self).value
+                guard !list.isAtEnd else { break }
+                let ratings = try list.decode(Saved<[Saved<Rating>]>.self).value
+                if let key, let ratings { pairs.append((key, ratings)) }
+            }
+        }
+    }
+
     /// The previous format stored only a single, mappable need per group.
     /// Migrate in order without interpreting an old rating as a combination.
     private struct LegacyHistory: Decodable {
@@ -121,14 +137,14 @@ struct FeedbackHistory: Codable, Equatable {
             let feedback: Energy
             let extended: Bool
         }
-        let groups: [Key: [Saved<Rating>]]
+        let groups: SavedGroups<Key, Rating>
     }
 
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
         if box.contains(.records) {
-            guard let decoded = try? box.decode([Context: [Saved<Entry>]].self, forKey: .records) else { return }
-            for (context, entries) in decoded where !context.feelings.isEmpty {
+            guard let decoded = try? box.decode(SavedGroups<Context, Entry>.self, forKey: .records) else { return }
+            for (context, entries) in decoded.pairs where !context.feelings.isEmpty {
                 let valid = entries.compactMap(\.value).filter {
                     $0.routine.isValid(for: context.minutes)
                         && ($0.routine.isCombination || (context.singleNeed != nil && !$0.skipped))
@@ -137,7 +153,7 @@ struct FeedbackHistory: Codable, Equatable {
             }
         } else {
             guard let legacy = try? LegacyHistory(from: decoder) else { return }
-            for (old, ratings) in legacy.groups {
+            for (old, ratings) in legacy.groups.pairs {
                 guard let context = Context(scene: old.scene, feelings: [old.need.feeling],
                                             minutes: old.minutes) else { continue }
                 let valid = ratings.prefix(Self.limit).compactMap(\.value)

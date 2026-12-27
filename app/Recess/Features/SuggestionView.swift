@@ -300,6 +300,10 @@ struct SuggestionView: View {
         .accessibilityIdentifier("confirm.\(id)")
     }
 
+    private var trimmedCorrection: String {
+        correction.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var correctionControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("说说你想怎么调整")
@@ -311,8 +315,15 @@ struct SuggestionView: View {
                 .submitLabel(.done)
                 .onSubmit(submitCorrection)
                 .accessibilityIdentifier("confirm.correction")
+            let tooLong = trimmedCorrection.utf8.count > AssistanceRequest.maxBytes
+            if tooLong {
+                Text(AssistanceRequest.correctionTooLong)
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("confirm.correctionTooLong")
+            }
             Button(model.usingDeepSeek ? "确认发送内容" : "更新建议", action: submitCorrection)
-                .disabled(correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(trimmedCorrection.isEmpty || tooLong)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("confirm.update")
         }
@@ -320,8 +331,8 @@ struct SuggestionView: View {
 
     private func submitCorrection() {
         editingCorrection = false
-        guard !correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        model.correct(correction)
+        guard trimmedCorrection.utf8.count <= AssistanceRequest.maxBytes else { return }
+        guard model.correct(correction) else { return }
         if model.consent == nil {
             correction = ""
             adjusting = false

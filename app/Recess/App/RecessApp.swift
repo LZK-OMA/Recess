@@ -20,7 +20,13 @@ struct RecessApp: App {
         }
         #endif
         let store = RestStore(file: directory.appending(path: "break.json"))
-        _model = State(initialValue: RestViewModel(store: store))
+        let model = RestViewModel(store: store)
+        #if DEBUG
+        if arguments.contains("-recess-ui-testing") && arguments.contains("-recess-fail-result-edit") {
+            model.failNextResultEditForTesting = true
+        }
+        #endif
+        _model = State(initialValue: model)
     }
 
     var body: some Scene {

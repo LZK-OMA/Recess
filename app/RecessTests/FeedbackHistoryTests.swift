@@ -211,6 +211,63 @@ final class FeedbackHistoryTests: XCTestCase {
         }
     }
 
+    func testDamagedArchiveBranchKeepsItsValidSibling() throws {
+        var history = FeedbackHistory()
+        history.record(try session(library, .view, .better))
+        var active = try session(library, .quiet, .same)
+        active.note = "回来看第 8 页"
+        active.card = ReturnCard(nextAction: "看第 8 页")
+        let data = try JSONEncoder().encode(RestArchive(session: active, history: history))
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        func decode(_ value: [String: Any]) throws -> RestArchive {
+            try JSONDecoder().decode(RestArchive.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+
+        var damaged = saved
+        damaged["history"] = []
+        let recovered = try decode(damaged)
+        XCTAssertEqual(recovered.session, active)
+        XCTAssertNil(recovered.history)
+
+        var snapshot = try XCTUnwrap(saved["session"] as? [String: Any])
+        snapshot["feedback"] = "unknown"
+        damaged = saved
+        damaged["session"] = snapshot
+        let missingRating = try decode(damaged)
+        active.feedback = nil
+        XCTAssertEqual(missingRating.session, active)
+        XCTAssertEqual(missingRating.history, history)
+
+        // A bad deadline must never start a new timer or take the ratings with it.
+        snapshot["endAt"] = "unknown"
+        damaged["session"] = snapshot
+        let ratingsOnly = try decode(damaged)
+        XCTAssertNil(ratingsOnly.session)
+        XCTAssertEqual(ratingsOnly.history, history)
+        XCTAssertThrowsError(try decode(["session": snapshot]))
+    }
+
+    func testBrokenContextSkipsOnlyItsGroupInBothHistoryFormats() throws {
+        var history = FeedbackHistory()
+        history.record(try session(library, .view, .better))
+        let dorm = RestDraft(minutes: 10, scene: .dorm, need: .stiff)
+        history.record(try session(dorm, .ease, .better))
+        let current = String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        let legacy = """
+        {"groups":[
+          {"scene":"dorm","need":"stiff","minutes":3},[{"plan":"ease","feedback":"better","extended":false}],
+          {"scene":"library","need":"tired","minutes":3},[{"plan":"view","feedback":"better","extended":false}]
+        ]}
+        """
+        for json in [current, legacy] {
+            let damaged = json.replacingOccurrences(of: "dorm", with: "unknown")
+            let recovered = try JSONDecoder().decode(FeedbackHistory.self, from: Data(damaged.utf8))
+            XCTAssertEqual(recovered.count, 1)
+            XCTAssertEqual(recovered.preferred(for: library), .view)
+            XCTAssertEqual(recovered.combinationCount, 0)
+        }
+    }
+
     func testCombinationRequiresTheFullContextAndCurrentPermissionForEveryStep() throws {
         var draft = RestDraft(minutes: 15, scene: .library)
         draft.setFeelings([.stiff, .eyes])

@@ -20,6 +20,9 @@ struct ReturnCard: Codable, Equatable {
 }
 
 struct AssistanceRequest {
+    static let maxBytes = 8192
+    static let correctionTooLong = "本次调整太长，原方案未变。请缩短调整内容后重试。"
+
     let draft: RestDraft
     var correction: String? = nil
 }
@@ -155,6 +158,9 @@ struct CheckedSuggestion {
         let quote = online ? PreviewAssistant.verifiedReason(reply.reasonQuote, for: request, card: card) : nil
         var selected = request.draft
         selected.resetSchedule()
+        if isCorrection, evidence.need != .quiet, evidence.movement == .walk || evidence.wantsGuide == true {
+            selected.releaseTextQuietRestriction()
+        }
         var differences = [String]()
         if let minutes = reply.minutes ?? evidence.minutes {
             guard evidence.minutes == minutes else { throw SuggestionRejection.durationMismatch }

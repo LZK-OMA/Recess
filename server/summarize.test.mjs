@@ -164,7 +164,9 @@ test('simulator capture emits only fixed Debug review events and never raw conso
   assert.equal(captured.status, 0);
   assert.equal(captured.stdout, [...start, ...stream.slice(5, 9)].join('\n') + '\n');
   assert.doesNotMatch(captured.stdout + captured.stderr, /private-content|relay\.timing/);
-  const result = check(1, captured.stdout, line({}));
+  const result = check(1, captured.stdout, line({
+    sentMs: 1, headersMs: 5, bodyMs: 7, checkedMs: 8, totalMs: 9
+  }));
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /采纳 0 次，回退可见 1 次/);
 });
@@ -180,6 +182,45 @@ test('R13 missing the entire second App event is detected without inventing its 
   assert.match(full.stdout, /采纳 1 次，回退可见 1 次/);
   assert.match(full.stdout, /send→terminal \(ms\) n=2 p50=824 p95=2848/);
   assert.match(full.stdout, /send→localVisible \(ms\) n=1 p50=2871/);
+});
+
+test('strict verification catches swapped successes when the relay outlasts its App response', () => {
+  const slow = [...start, '[Recess.ai] acceptedCard', '[Recess.timing] stage=terminal ms=2610'];
+  const quickRelay = line({ sentMs: 6, headersMs: 186, bodyMs: 188, checkedMs: 189, totalMs: 190 });
+  const slowRelay = line({ headersMs: 2596, bodyMs: 2598, checkedMs: 2599, totalMs: 2600 });
+  const quick = [...start, '[Recess.ai] acceptedCard', '[Recess.timing] stage=terminal ms=200'];
+  assert.equal(check(2, quick, slow, quickRelay, slowRelay).status, 0);
+  const swapped = check(2, quick, slow, slowRelay, quickRelay);
+  assert.equal(swapped.status, 1);
+  assert.equal(swapped.stdout, '');
+  assert.match(swapped.stderr, /第 1 次.*耗时/);
+});
+
+test('strict verification checks the response window for refusals and relay errors', () => {
+  for (const [code, row] of [
+    ['rejected.invalidPlans', line({})],
+    ['relayTimeout', line(timeout)],
+    ['relayFailure', line({ outcome: 'failed' })],
+    ['decodingFailure', line({})],
+    ['noChanges', line({})]
+  ]) {
+    const result = check(1, start[0], '[Recess.timing] stage=analyze ms=400', '[Recess.ai] ' + code,
+      '[Recess.timing] stage=terminal ms=600', '[Recess.timing] stage=localVisible ms=660', row);
+    assert.equal(result.status, 1, code);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /耗时/);
+  }
+});
+
+test('strict verification allows millisecond rounding and client-side termination before the relay', () => {
+  // App truncates elapsed milliseconds, while the relay rounds its own interval.
+  assert.equal(check(1, start, '[Recess.ai] acceptedCard',
+    '[Recess.timing] stage=terminal ms=530', line({ totalMs: 526 })).status, 0);
+  for (const code of ['clientDeadline', 'transportTimeout', 'transportFailure']) {
+    const result = check(1, start, '[Recess.ai] ' + code, '[Recess.timing] stage=terminal ms=2900',
+      '[Recess.timing] stage=localVisible ms=2940', line({ ...timeout, outcome: 'cancelled', totalMs: 3200 }));
+    assert.equal(result.status, 0, result.stderr);
+  }
 });
 
 test('strict foreground verification distinguishes consent dismissal, interrupted sends and mismatched logs', () => {

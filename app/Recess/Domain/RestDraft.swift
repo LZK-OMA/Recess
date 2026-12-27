@@ -92,6 +92,13 @@ struct RestDraft: Equatable {
         need = selection.count == 1 ? selection.first?.exactNeed : nil
     }
 
+    // Only a new, explicit choice can replace a restriction from the text.
+    // An independently selected quiet feeling still takes priority.
+    mutating func releaseTextQuietRestriction() {
+        quietOnly = false
+        if need == .quiet && !feelings.contains(.quiet) { need = nil }
+    }
+
     var localOnlyFeelings: Bool {
         !feelings.isEmpty && (feelings.count > 1 || feelings.first?.exactNeed == nil)
     }

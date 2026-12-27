@@ -141,6 +141,39 @@ final class ValidationRegressionTests: XCTestCase {
         }
     }
 
+    func testOnlineCorrectionsEnforceWalkingAndViewRefusals() throws {
+        let refusal = "可以离座，我不想去散步。"
+        let walk = AssistanceReply(plans: [.walk], card: ReturnCard(), movement: .walk,
+                                   schedule: .single(.walk, minutes: 5))
+        XCTAssertNil(checked(refusal, walk, minutes: 5))
+        let walking = RestDraft(minutes: 5, canLeave: true, wantsWalk: true, note: "可以离座，想去散步。")
+        let stop = AssistanceRequest(draft: walking, correction: refusal)
+        let stay = AssistanceReply(plans: [.quiet], card: ReturnCard(), movement: .stay)
+        let corrected = try CheckedSuggestion(validating: stop, reply: stay, online: true)
+        XCTAssertFalse(corrected.conditions.offers.contains(.walk))
+        XCTAssertNil(CheckedSuggestion(request: stop, reply: walk, online: true))
+
+        let seated = RestDraft(minutes: 5, need: .stiff, note: "坐久了，眼睛酸。", verifiedEyes: true)
+        let change = AssistanceRequest(draft: seated, correction: "改成三分钟，不方便远眺。")
+        var reply = AssistanceReply(plans: [.ease], card: ReturnCard(), minutes: 3)
+        let revised = try CheckedSuggestion(validating: change, reply: reply, online: true)
+        XCTAssertTrue(revised.conditions.excludesView)
+        XCTAssertFalse(revised.conditions.routine(for: .ease).hasView)
+        reply.schedule = RestRoutine(steps: [RestStep(plan: .ease, seconds: 60), RestStep(plan: .view, seconds: 120)])
+        XCTAssertNil(CheckedSuggestion(request: change, reply: reply, online: true))
+    }
+
+    func testOnlinePlannedCompletionRequiresNextAction() throws {
+        let action = "我计划写完实验报告"
+        let reply = AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: action))
+        XCTAssertEqual(try XCTUnwrap(checked(action, reply)).card, reply.card)
+        XCTAssertNil(checked(action, AssistanceReply(plans: [.quiet], card: ReturnCard(progress: action))))
+        XCTAssertNil(checked(action, AssistanceReply(plans: [.quiet], card: ReturnCard(nextAction: "写完实验报告"))))
+        let fact = "计划书写好了"
+        let both = ReturnCard(progress: fact, nextAction: action)
+        XCTAssertEqual(checked("\(fact)，\(action)。", AssistanceReply(plans: [.quiet], card: both))?.card, both)
+    }
+
     func testSampleETrailingSeparatorsPreserveBothFieldsAndRestriction() throws {
         let card = ReturnCard(progress: "接口有 10 条，", nextAction: "看看筛完剩几条。")
         let reply = AssistanceReply(plans: [.quiet, .view], card: card, need: .tired, movement: .stay)
