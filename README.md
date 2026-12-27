@@ -1,7 +1,5 @@
 # Recess · 大学生智能休息助手
 
-<img src="app/Recess/Window.xcassets/WindowPlan.imageset/WindowPlan.png" width="300" align="right" alt="窗边的小鸟在书本上休息">
-
 **[R15 稳定版](https://github.com/LZK-OMA/Recess/tree/r15-stable)** · iOS 18+ · SwiftUI · 移动应用开发期末项目
 
 自习时想歇几分钟，又怕回来忘了做到哪里？Recess 可以按当下的感受安排一次短休息，结束时把你留下的学习进度和下一步放回眼前。
@@ -10,7 +8,15 @@
 
 [运行与测试](docs/HANDOFF.md) · [AI 配置](docs/DEEPSEEK.md) · [验收记录](docs/TEST-v1.3.md)
 
-<br clear="right">
+## R15 界面预览
+
+这组截图来自 iPhone 16 Pro 模拟器，展示一次 5 分钟的休息。学习记录使用手动填写的虚构示例。点击图片可查看原图。
+
+| 选择时长 | 确认方案 | 安静休息 | 继续学习 |
+| :---: | :---: | :---: | :---: |
+| [![首页默认选中 5 分钟，可选感受或只计时](docs/Screenshots/R15/01-home.png)](docs/Screenshots/R15/01-home.png) | [![活动肩膀和手腕 1 分钟、远眺 2 分钟、安静休息 2 分钟](docs/Screenshots/R15/02-plan.png)](docs/Screenshots/R15/02-plan.png) | [![进入第 3 段安静休息，还剩 4 分 12 秒](docs/Screenshots/R15/03-resting.png)](docs/Screenshots/R15/03-resting.png) | [![休息结束，下一步是继续调试登录接口，已有进度是登录页面写好了](docs/Screenshots/R15/04-return.png)](docs/Screenshots/R15/04-return.png) |
+
+这次跳过了前两段，没用完的时间都留给了最后的安静休息，所以第三张图里还剩 **4 分 12 秒**。提前结束后，学习记录会提醒你接下来做什么。
 
 ## 在 Mac 上运行
 
