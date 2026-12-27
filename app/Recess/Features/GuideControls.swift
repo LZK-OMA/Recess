@@ -12,7 +12,6 @@ struct GuideControls: View {
 
     let session: RestSession
     @Environment(\.scenePhase) private var phase
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var playback: Playback?
     @State private var files: [AmbientSound: URL] = [:]
     @State private var selection: AmbientSound?
@@ -138,9 +137,7 @@ struct GuideControls: View {
                 .accessibilityValue("当前静音")
                 .accessibilityIdentifier("ambient.menu")
             } else {
-                let layout = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
-                layout {
+                AdaptiveRow(alignment: .center) {
                     Button {
                         if playing { stop(pausing: true) } else { play() }
                     } label: {

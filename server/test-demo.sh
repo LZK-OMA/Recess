@@ -9,6 +9,10 @@ if (( $# > 1 )) || [[ $# == 1 && ${1-} != --focused ]]; then
 fi
 command -v xcodebuild >/dev/null || { echo '需要装有 Xcode 的 Mac。' >&2; exit 1; }
 command -v node >/dev/null || { echo '回环测试需要 Node.js 22+。' >&2; exit 1; }
+xcrun --find simctl >/dev/null || {
+    echo '找不到 simctl。请在当前终端将 DEVELOPER_DIR 指向 Xcode.app/Contents/Developer 后重试。' >&2
+    exit 1
+}
 
 tests=(
     -only-testing:RecessTests/DeepSeekFlowTests/testOutOfRangeOrFractionalTimeCannotReuseTheDefault
@@ -21,14 +25,17 @@ tests=(
     -only-testing:RecessTests/RelayTransportTests/testSeatedFifteenMinuteCombinationKeepsTheReportCardAndRejectsInvalidCandidates
 )
 if [[ ${1-} == --focused ]]; then
+    echo '定向验收需要软件键盘。请先在 Simulator 中断开硬件键盘映射。'
     tests+=(
-        -only-testing:RecessUITests/RecessUITests/testLargeTextConsentCancellationAndManualCard
+        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG RECESS_REQUIRE_SOFTWARE_KEYBOARD'
+        -only-testing:RecessUITests/RecessUITests/testConsentCancellationAndTwoFieldManualCard
         -only-testing:RecessUITests/RecessUITests/testManualReturnCardShowsNextActionAndPreservesOriginalNote
         -only-testing:RecessUITests/RecessUITests/testLocalPreviewBuildsThreeStepsAndQuietCorrectionKeepsStudyCard
     )
 else
     tests+=(
         -only-testing:RecessUITests/RecessUITests
+        -only-testing:RecessTests/DeepSeekFlowTests/testDebugTraceIsVisibleBeforeClosingAfterConsecutiveRequestsAndRelaunch
         -only-testing:RecessTests/RoutineTests
         -only-testing:RecessTests/FeedbackHistoryTests
         -only-testing:RecessTests/VoiceInputTests

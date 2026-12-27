@@ -73,6 +73,7 @@ struct ActionButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
         .opacity(isEnabled ? 1 : 0.47)
     }
 }
@@ -103,7 +104,22 @@ struct Choice: View {
     }
 }
 
-/// Scroll for large text or a short screen. Keep the next action near the thumb.
+/// Stack controls only when their labels need more than the available width.
+struct AdaptiveRow<Content: View>: View {
+    var spacing: CGFloat = 8
+    var rowSpacing: CGFloat = 4
+    var alignment: HorizontalAlignment = .leading
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: spacing) { content }
+            VStack(alignment: alignment, spacing: rowSpacing) { content }
+        }
+    }
+}
+
+/// Scroll when the content exceeds the viewport.
 struct RestPage<Content: View, Actions: View>: View {
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions

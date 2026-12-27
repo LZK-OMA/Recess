@@ -15,6 +15,10 @@ struct RestSession: Codable, Equatable {
     private var skips: [Int: Int] = [:]
     // Older sessions didn't distinguish an early finish from a natural deadline.
     private(set) var endedEarly: Bool? = false
+    // Feedback uses the whole session. The result heading describes only
+    // the most recent countdown, even after reopening an extended break.
+    private var extensionEndedEarly: Bool?
+    var latestEndedEarly: Bool? { extended ? extensionEndedEarly : endedEarly }
     var note: String
     var card: ReturnCard?
     var feedback: Energy?
@@ -55,6 +59,7 @@ struct RestSession: Codable, Equatable {
         feedback = try box.decodeIfPresent(Energy.self, forKey: .feedback)
         endAt = try box.decode(Date.self, forKey: .endAt)
         extensionMinutes = try box.decode(Int.self, forKey: .extensionMinutes)
+        extensionEndedEarly = try? box.decode(Bool.self, forKey: .extensionEndedEarly)
         let savedFeelings = try? box.decode(Set<RestFeeling>.self, forKey: .feelings)
         feelings = savedFeelings ?? []
         let savedEarlyFinish = try? box.decode(Bool.self, forKey: .endedEarly)
@@ -128,6 +133,7 @@ struct RestSession: Codable, Equatable {
     mutating func finishEarly(at now: Date) {
         if now < endAt {
             endedEarly = true
+            if extended { extensionEndedEarly = true }
             endAt = now
         }
     }
@@ -137,5 +143,6 @@ struct RestSession: Codable, Equatable {
         // 用户可能在到点很久后才回到结束页，延长从点击时开始。
         endAt = now.addingTimeInterval(60)
         extensionMinutes += 1
+        extensionEndedEarly = false
     }
 }

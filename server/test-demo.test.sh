@@ -10,6 +10,10 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+cat >"$work/xcrun" <<'STUB'
+#!/bin/bash
+[[ $* == '--find simctl' && ${missing_simctl-} != 1 ]]
+STUB
 cat >"$work/xcodebuild" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >>"$TMPDIR/calls"
@@ -19,7 +23,7 @@ case $ordinary_result in
     build) echo '** BUILD FAILED **'; exit 65 ;;
     interrupt) exit 130 ;;
     fail)
-        echo "Test Case '-[RecessUITests.RecessUITests testLargeTextConsentCancellationAndManualCard]' failed (37.161 seconds)."
+        echo "Test Case '-[RecessUITests.RecessUITests testConsentCancellationAndTwoFieldManualCard]' failed (37.161 seconds)."
         echo '** TEST FAILED **'
         exit 65 ;;
 esac
@@ -32,7 +36,7 @@ for review in $reviews; do echo "[fixture] review=$review"; done
 echo 'http://127.0.0.1:18787/v1/rest'
 exec sleep 20
 STUB
-chmod +x "$work/xcodebuild" "$work/node"
+chmod +x "$work/xcodebuild" "$work/node" "$work/xcrun"
 export PATH="$work:$PATH"
 [[ $(command -v node) == "$work/node" && $(command -v xcodebuild) == "$work/xcodebuild" ]]
 
@@ -59,16 +63,25 @@ run_case() {
 
 four='5000 2800 0 8000'
 export reviews='v06-initial v06-correction s15-invalid'
+mkdir "$work/preflight"
+if TMPDIR="$work/preflight" missing_simctl=1 bash server/test-demo.sh --focused >"$work/preflight.log" 2>&1; then exit 1; fi
+grep -q 'DEVELOPER_DIR' "$work/preflight.log"
+[[ ! -e "$work/preflight/calls" ]]
+echo 'ok missing_simctl'
 run_case default 0 'ordinary=0 fallback=0' pass 0 "$four"
+grep -q 'testDebugTraceIsVisibleBeforeClosingAfterConsecutiveRequestsAndRelaunch' "$TMPDIR/calls"
+if grep -q 'RECESS_REQUIRE_SOFTWARE_KEYBOARD' "$TMPDIR/calls"; then exit 1; fi
 grep -q 'testOutOfRangeOrFractionalTimeCannotReuseTheDefault' "$TMPDIR/calls"
 grep -q 'testCancelledConsentKeepsBothManualFieldsOfflineUntilResume' "$TMPDIR/calls"
 grep -q 'RecessUITests/RecessUITests ' "$TMPDIR/calls"
 run_case focused 65 'ordinary=65 fallback=0' fail 0 "$four" --focused
 ordinary=$(head -n 1 "$TMPDIR/calls")
+[[ $ordinary == *'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG RECESS_REQUIRE_SOFTWARE_KEYBOARD'* ]]
+[[ $(tail -n 1 "$TMPDIR/calls") != *RECESS_REQUIRE_SOFTWARE_KEYBOARD* ]]
 [[ $(printf '%s\n' "$ordinary" | grep -o -- '-only-testing:' | wc -l) -eq 11 ]]
 [[ $ordinary == *testOutOfRangeOrFractionalTimeCannotReuseTheDefault* ]]
 [[ $ordinary == *testCancelledConsentKeepsBothManualFieldsOfflineUntilResume* ]]
-[[ $ordinary == *testLargeTextConsentCancellationAndManualCard* ]]
+[[ $ordinary == *testConsentCancellationAndTwoFieldManualCard* ]]
 [[ $ordinary == *testManualReturnCardShowsNextActionAndPreservesOriginalNote* ]]
 [[ $ordinary == *testLocalPreviewBuildsThreeStepsAndQuietCorrectionKeepsStudyCard* ]]
 [[ $ordinary == *testVerifiedCardSurvivesRejectedOrFailedCorrectionThroughRelaunch* ]]

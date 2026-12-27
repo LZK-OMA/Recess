@@ -95,7 +95,7 @@ extension RestAssistant {
 
 /// Local test modes only. No network provider or stored consent.
 enum PreviewMode: String, CaseIterable {
-    case off = "仅保留原话"
+    case off = "关闭模拟"
     case local = "本机规则模拟"
     case slow = "模拟等待超时"
     case invalid = "模拟错误结果"
@@ -162,7 +162,7 @@ struct CheckedSuggestion {
                 selected.minutes = minutes
                 selected.usesDefaultDuration = false
             } else if duration != minutes {
-                differences.append("原话提到 \(minutes) 分钟，保留手选的 \(duration) 分钟。")
+                differences.append("你提到了 \(minutes) 分钟，本次按你选择的 \(duration) 分钟安排。")
             }
         }
         if let need = reply.need ?? evidence.need {
@@ -172,11 +172,11 @@ struct CheckedSuggestion {
             if selected.need == nil || isCorrection {
                 selected.need = need
             } else if selected.need != need {
-                differences.append("留言和所选状态有差异，保留手选状态。")
+                differences.append("留言和你选择的状态不同，已按你的选择安排。")
             }
         }
         if evidence.movement == .stay || reply.movement == .stay {
-            if selected.canLeave && !isCorrection { differences.append("原话限制离座，这次留在原地。") }
+            if selected.canLeave && !isCorrection { differences.append("你提到不能离开座位，这次就坐着休息。") }
             selected.canLeave = false
             selected.wantsWalk = false
         } else if reply.movement == .walk {
@@ -185,7 +185,7 @@ struct CheckedSuggestion {
                 selected.canLeave = true
                 selected.wantsWalk = true
             } else if !selected.wantsWalk {
-                differences.append("保留你手选的离座条件，这次不安排走动。")
+                differences.append("按你的选择，这次不安排走动。")
             }
         }
         // The user's explicit request can rank guidance even if the model
@@ -194,10 +194,10 @@ struct CheckedSuggestion {
             if !selected.soundChosen || isCorrection {
                 selected.wantsGuide = true
             } else if !selected.wantsGuide {
-                differences.append("保留你手选的静音设置。")
+                differences.append("你选了静音，这次不播放声音。")
             }
         } else if evidence.wantsGuide == false || reply.wantsGuide == false {
-            if selected.wantsGuide && !isCorrection { differences.append("原话限制声音，这次保持静音。") }
+            if selected.wantsGuide && !isCorrection { differences.append("按你的要求，这次保持静音。") }
             selected.wantsGuide = false
             // A verified sound veto also excludes the optional ambient player.
             selected.soundChosen = true

@@ -6,10 +6,9 @@ struct RestingView: View {
     let session: RestSession
     let remindersNotice: String?
     @State private var deleteNote = false
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var height
 
-    private var compact: Bool { typeSize.isAccessibilitySize || height == .compact }
+    private var compact: Bool { height == .compact }
 
     var body: some View {
         GeometryReader { geometry in
@@ -26,7 +25,7 @@ struct RestingView: View {
                             stageHeader(phase)
                             if phase.plan == .walk && phase.count > 1 {
                                 // The large clock includes the time reserved after returning.
-                                Text("整轮剩余时间")
+                                Text("总剩余时间")
                                     .font(.subheadline)
                                     .foregroundStyle(RecessStyle.muted)
                                     .padding(.top, 8)
@@ -83,7 +82,7 @@ struct RestingView: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .clipped()
-        .confirmationDialog(session.card?.isEmpty == false ? "删除原话和返回卡？" : "删除本次留言？",
+        .confirmationDialog(session.card?.isEmpty == false ? "删除本次留言和学习记录？" : "删除本次留言？",
                             isPresented: $deleteNote, titleVisibility: .visible) {
             Button("删除留言", role: .destructive) { model.editNote("") }
             Button("取消", role: .cancel) {}
@@ -141,7 +140,7 @@ struct RestingView: View {
         return layout {
             HStack(spacing: 7) {
                 Image(systemName: phase.plan.symbol).accessibilityHidden(true)
-                Text(session.extended ? "再歇 1 分钟" : phase.plan.title)
+                Text(session.extended ? "再休息 1 分钟" : phase.plan.title)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("resting.title")
             }

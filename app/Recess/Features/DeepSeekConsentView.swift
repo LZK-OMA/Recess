@@ -7,8 +7,17 @@ struct DeepSeekConsentView: View {
     @Environment(\.scenePhase) private var phase
 
     private var draft: RestDraft { consent.request.draft }
-    private var durationTitle: String { consent.request.correction == nil ? "时长" : "改口前时长" }
+    private var durationTitle: String { consent.request.correction == nil ? "时长" : "原定时长" }
     private var durationValue: String { draft.minutes.map { "\($0) 分钟" } ?? "未指定" }
+
+    private var title: String {
+        if consent.requiresReselection { return "请重新选择时长" }
+        #if DEBUG && RECESS_FIXTURE
+        return "发送给本机模拟服务？"
+        #else
+        return "发送给 DeepSeek？"
+        #endif
+    }
 
     private var movement: String {
         guard draft.movementChosen || draft.canLeave else { return "未指定" }
@@ -18,28 +27,28 @@ struct DeepSeekConsentView: View {
 
     private var sound: String {
         guard draft.soundChosen || draft.wantsGuide else { return "未指定" }
-        return draft.wantsGuide ? "听引导" : "静音"
+        return draft.wantsGuide ? "语音引导（需耳机）" : "静音"
     }
 
     var body: some View {
         NavigationStack {
             RestPage {
                 if consent.requiresReselection {
-                    Text("休息时长需要是 1～30 分钟的整数。本次改口不会发送，重新选择时会保留更严格的条件和手改卡。")
+                    Text("请选择 1～30 分钟，按整分钟计。这次调整不会发送。重选时会保留已确认的限制和学习记录。")
                 } else {
                     #if DEBUG && RECESS_FIXTURE
                     Text("本机模拟服务 · 127.0.0.1:18787 · 仅用虚构样本")
                         .accessibilityIdentifier("consent.fixture")
                     #else
-                    Text("Mac 代理默认通过同济大学人工智能服务平台调用 DeepSeek，也可手动配置为直连官方。请先在 Mac 终端核对接收平台，移除姓名、学号等隐私信息。")
+                    Text("默认通过同济大学人工智能服务平台使用 DeepSeek，也可直连 DeepSeek 官方。发送前，请在 Mac 上确认接收平台，并删去姓名、学号等个人信息。")
                         .fixedSize(horizontal: false, vertical: true)
                     #endif
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    message("原话", draft.note)
+                    message("原始留言", draft.note)
                     if let correction = consent.request.correction {
-                        message("本次改口", correction)
+                        message("本次调整", correction)
                     }
                     Divider()
                     LabeledContent(durationTitle, value: durationValue)
@@ -51,9 +60,9 @@ struct DeepSeekConsentView: View {
                             Text("这次改为 \(mentioned) 分钟，确认后重新安排。").font(.subheadline)
                                 .accessibilityIdentifier("consent.correctedDuration")
                         } else if mentioned != minutes {
-                            Text("原话提到 \(mentioned) 分钟，保留手选的 \(minutes) 分钟。").font(.subheadline)
+                            Text("你提到了 \(mentioned) 分钟，本次按你选择的 \(minutes) 分钟安排。").font(.subheadline)
                         } else if model.draft.usesDefaultDuration && model.draft.minutes != minutes {
-                            Text("已按原话预填 \(minutes) 分钟，请核对。").font(.subheadline)
+                            Text("已根据留言选好 \(minutes) 分钟，请确认。").font(.subheadline)
                         }
                     }
                     LabeledContent("场景", value: draft.scene?.title ?? "未指定")
@@ -66,29 +75,29 @@ struct DeepSeekConsentView: View {
 
                 if draft.localOnlyFeelings {
                     let names = RestFeeling.allCases.filter { draft.feelings.contains($0) }.map(\.title)
-                    Text("「\(names.joined(separator: "、"))」仅在本机使用，不发送感受选项。")
+                    Text("你选的「\(names.joined(separator: "、"))」只在本机使用，不会作为选项发送。")
                         .font(.subheadline).accessibilityIdentifier("consent.localFeelings")
                 }
-                Text("不会发送本机反馈或手动整理的返回卡。清除本机留言不会删除已经发送的数据，服务方的保留方式取决于其政策。")
+                Text("不会发送你的反馈和手动填写的学习记录。删除本机留言不会撤回已发送的内容。接收平台会按其政策处理这些数据。")
                     .font(.subheadline)
                     .foregroundStyle(RecessStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } actions: {
                 if consent.requiresReselection {
-                    ActionButton(title: "保留限制，重新选时长", primary: false) { model.stayLocal(consent.id) }
+                    ActionButton(title: "重新选择时长", primary: false) { model.stayLocal(consent.id) }
                         .accessibilityIdentifier("consent.reselect")
                 } else {
-                    ActionButton(title: "仅本次发送", symbol: "paperplane") {
+                    ActionButton(title: "仅发送这一次", symbol: "paperplane") {
                         model.sendOnce(consent.id)
                     }
                     .accessibilityIdentifier("consent.send")
-                    ActionButton(title: "仅在本机使用", primary: false) {
+                    ActionButton(title: "不发送，使用本机方案", primary: false) {
                         model.stayLocal(consent.id)
                     }
                     .accessibilityIdentifier("consent.local")
                 }
             }
-            .navigationTitle(consent.requiresReselection ? "确认本机更改" : "用 DeepSeek 整理？")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

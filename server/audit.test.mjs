@@ -84,6 +84,26 @@ test('fixed denominators, ordered timeout runs, separate fallback evidence and a
   assert.match(report, /5000 ms 通过 1\/1.*3100\/3100 ms，超过 3 秒才成功 1/);
 });
 
+test('new plan titles score like archived ones only with matching on-screen wording', t => {
+  const update = rows => {
+    for (const row of rows) {
+      row.plan = row.resultLines[0] = row.sample === 'C' ? '起身走走'
+        : row.sample === 'C-1M' ? '简单拉伸' : '安静休息';
+    }
+  };
+  const current = replay(t, undefined, update);
+  assert.match(current, /主组首次有效 2\/50/);
+  assert.match(current, /C 首次有效 1\/10，C 改口有效 1\/1/);
+  assert.match(current, /回退确认页 4\/4/);
+  const mismatch = replay(t, undefined, rows => {
+    update(rows);
+    rows[0].resultLines[0] = '原位静休';
+    rows[1].plan = rows[1].resultLines[0] = '起身走走';
+  });
+  assert.match(mismatch, /主组首次有效 1\/50/);
+  assert.match(mismatch, /回退确认页 3\/4/);
+});
+
 test('a prewritten probe label cannot replace the actual sample or prompt control', t => {
   const report = replay(t, (_, raw, app, write) => {
     write('logs/probe/S1-probe.log', timing({ outcome: 'ok', timeoutMs: 3000, totalMs: 800, sentMs: 6,
@@ -137,14 +157,14 @@ test('standard A/E, controls and unplanned retries stay separate even for identi
       ['GAP-S1-0', 'GAP'], [secret, 'AX']]) {
       const sample = group === 'REP-E' ? 'E' : 'A';
       const item = { ...plan[0], id, sample, group, first: false, batch: null,
-        need: group.startsWith('REP-') ? '脑子累' : null };
+        need: group === 'REP-E' ? '有点累' : group === 'REP-A' ? '脑子累' : null };
       if (id !== secret) plan.push(item);
       const row = { ...structuredClone(raw[0]), ...item, proxyLine: raw.length + 1, appTerminalAt: raw.length };
       for (const key of Object.keys(row.screenshots)) {
         row.screenshots[key] = 'screenshots/real/' + id + '-' + key + '.png';
         write(row.screenshots[key], 'fixture');
       }
-      if (sample === 'E') row.plan = row.resultLines[0] = '看向远处';
+      if (sample === 'E') row.plan = row.resultLines[0] = '远眺放松';
       raw.push(row);
     }
   });

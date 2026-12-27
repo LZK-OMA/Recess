@@ -6,13 +6,10 @@ struct SuggestionView: View {
     @State private var adjusting = false
     @State private var noteCovered = false
     @FocusState private var editingCorrection: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
     #if DEBUG
     @Environment(\.scenePhase) private var phase
     @State private var titleInView = false
     #endif
-
-    private var stacked: Bool { typeSize >= .xxLarge }
 
     var body: some View {
         GeometryReader { geometry in
@@ -64,26 +61,18 @@ struct SuggestionView: View {
         .clipped()
     }
 
-    @ViewBuilder
     private var header: some View {
-        if stacked {
-            navigation
+        ZStack(alignment: .topLeading) {
             WindowScene(name: "WindowPlan", aspect: 2.05)
-        } else {
-            ZStack(alignment: .topLeading) {
-                WindowScene(name: "WindowPlan", aspect: 2.05)
-                navigation
-            }
+            navigation
         }
     }
 
     private var navigation: some View {
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                             : AnyLayout(HStackLayout(spacing: 6))
-        return layout {
+        AdaptiveRow(spacing: 6) {
             if model.preparing || model.conditions.unverifiedDescription {
                 Button(action: model.changeConditions) {
-                    Label("修改需求", systemImage: "chevron.left")
+                    Label("返回首页调整", systemImage: "chevron.left")
                         .frame(minHeight: 44)
                 }
                 .accessibilityIdentifier("confirm.change")
@@ -93,12 +82,12 @@ struct SuggestionView: View {
                     editingCorrection = false
                     adjusting.toggle()
                 } label: {
-                    Label(adjusting ? "收起调整" : "修改需求",
+                    Label(adjusting ? "收起调整" : "调整方案",
                           systemImage: adjusting ? "chevron.up" : "chevron.left")
                         .frame(minHeight: 44)
                 }
                 .accessibilityValue(adjusting ? "已展开" : "已收起")
-                .accessibilityHint("可更正休息条件或返回首页")
+                .accessibilityHint("可以调整休息安排或返回首页")
                 .accessibilityIdentifier("confirm.adjust")
                 .padding(.leading, 18)
             }
@@ -107,7 +96,7 @@ struct SuggestionView: View {
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(RecessStyle.paper.opacity(0.95), in: .rect(cornerRadius: 10))
-                    .frame(maxWidth: .infinity, alignment: stacked ? .leading : .trailing)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 12)
             }
         }
@@ -117,10 +106,10 @@ struct SuggestionView: View {
 
     private var waiting: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ProgressView(model.usingDeepSeek ? "正在等待 DeepSeek 整理…" : "正在本机模拟整理…")
+            ProgressView(model.usingDeepSeek ? "正在生成建议…" : "正在本机模拟生成建议…")
                 .accessibilityIdentifier("confirm.waiting")
             Button(action: model.keepOriginal) {
-                Text("跳过整理，保留原话").frame(minHeight: 44).contentShape(Rectangle())
+                Text("跳过等待，保留留言").frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityIdentifier("confirm.skip")
         }
@@ -130,7 +119,7 @@ struct SuggestionView: View {
     private var actions: some View {
         VStack(spacing: 2) {
             let direct = model.preparing
-            ActionButton(title: direct ? "直接休息（原位静音）" : model.displayStartTitle) {
+            ActionButton(title: direct ? "直接开始休息" : model.displayStartTitle) {
                 // Honor the rendered button even if a reply has just arrived.
                 if direct { model.keepOriginal() }
                 model.start()
@@ -143,17 +132,25 @@ struct SuggestionView: View {
         }
     }
 
-    private var recommendationTitle: String {
-        guard model.routine.isCombination, let minutes = model.conditions.minutes else {
-            return model.displayPlanTitle
+    @ViewBuilder
+    private var recommendationTitle: some View {
+        if model.routine.isCombination, let minutes = model.conditions.minutes {
+            let title = minutes == 5 ? "给自己五分钟，休息一下" : "给自己 \(minutes) 分钟，休息一下"
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: title)
+                Text(verbatim: title.replacingOccurrences(of: "，", with: "，\n"))
+                    .accessibilityLabel(Text(verbatim: title))
+            }
+            .font(.recessSerif(31, relativeTo: .title))
+        } else {
+            Text(model.displayPlanTitle)
+                .font(.recessSerif(34, relativeTo: .largeTitle))
         }
-        return minutes == 5 ? "给自己五分钟，松一松" : "歇 \(minutes) 分钟，松一松"
     }
 
     private var recommendation: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(recommendationTitle)
-                .font(.recessSerif(34, relativeTo: .largeTitle))
+            recommendationTitle
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 #if DEBUG
@@ -183,8 +180,8 @@ struct SuggestionView: View {
             ForEach(model.differences, id: \.self) { text in
                 Label(text, systemImage: "info.circle").font(.subheadline).padding(.top, 6)
             }
-            if model.draft.hasNote && !model.isPreview && !model.isPersonalNote {
-                Text("本地方案，保留原话")
+            if model.draft.hasNote && !model.isPreview && !model.isPersonalNote && model.previewNotice == nil {
+                Text("已保留你的留言")
                     .font(.subheadline).foregroundStyle(RecessStyle.muted)
                     .padding(.top, 6)
             }
@@ -203,15 +200,23 @@ struct SuggestionView: View {
         let leaving = model.plan == .walk
         let audio = model.plan == .guide
         let movement = leaving ? "离座" : "不离座"
-        let sound = audio ? "耳机有声" : "静音"
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-                             : AnyLayout(HStackLayout(spacing: 0))
-        return layout {
-            condition("\(minutes) 分钟", icon: "stopwatch")
-            if !stacked { separator }
-            condition(movement, icon: leaving ? "figure.walk" : "chair")
-            if !stacked { separator }
-            condition(sound, icon: audio ? "headphones" : "speaker.slash")
+        let sound = audio ? "需耳机" : "静音"
+        let time = condition("\(minutes) 分钟", icon: "stopwatch")
+        let location = condition(movement, icon: leaving ? "figure.walk" : "chair")
+        let volume = condition(sound, icon: audio ? "headphones" : "speaker.slash")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                time.frame(maxWidth: .infinity)
+                separator
+                location.frame(maxWidth: .infinity)
+                separator
+                volume.frame(maxWidth: .infinity)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                time
+                location
+                volume
+            }
         }
         .frame(minHeight: 40)
         .accessibilityRepresentation {
@@ -226,7 +231,6 @@ struct SuggestionView: View {
                 .foregroundStyle(RecessStyle.green)
             Text(text).font(.headline)
         }
-        .frame(maxWidth: .infinity, alignment: stacked ? .leading : .center)
     }
 
     private var separator: some View {
@@ -234,20 +238,18 @@ struct SuggestionView: View {
     }
 
     private var changePlan: some View {
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                             : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
+        AdaptiveRow(rowSpacing: 2) {
             if model.canSwap {
                 Button(action: model.swap) {
-                    Label("换一个", systemImage: "arrow.left.arrow.right")
+                    Label("换个方案", systemImage: "arrow.left.arrow.right")
                         .frame(minHeight: 44)
                 }
                 .accessibilityIdentifier("confirm.swap")
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.routine.hasView {
-                if !stacked { Spacer(minLength: 0) }
                 Button(action: model.excludeDistantView) {
-                    Text("这里看不到远处").frame(minHeight: 44).contentShape(Rectangle())
+                    Text("不方便远眺").frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("confirm.excludeView")
             }
@@ -274,9 +276,9 @@ struct SuggestionView: View {
                 adjustment("只想安静", id: "quiet", action: model.chooseQuiet)
             }
             if model.isPreview {
-                adjustment("改用本地静休", id: "local", action: model.keepOriginal)
+                adjustment("改为安静休息", id: "local", action: model.keepOriginal)
             }
-            adjustment("回首页调整条件", id: "change", action: model.changeConditions)
+            adjustment("返回首页调整", id: "change", action: model.changeConditions)
         }
         .font(.body.weight(.medium))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,7 +302,7 @@ struct SuggestionView: View {
 
     private var correctionControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(model.usingDeepSeek ? "DeepSeek 整理 · 补充或更正休息条件" : "补充或更正休息条件")
+            Text("说说你想怎么调整")
                 .font(.headline)
             TextField("例如，只剩 7 分钟，不能离座", text: $correction)
                 .textFieldStyle(.roundedBorder)
@@ -309,7 +311,7 @@ struct SuggestionView: View {
                 .submitLabel(.done)
                 .onSubmit(submitCorrection)
                 .accessibilityIdentifier("confirm.correction")
-            Button(model.usingDeepSeek ? "核对后发送" : "更新建议", action: submitCorrection)
+            Button(model.usingDeepSeek ? "确认发送内容" : "更新建议", action: submitCorrection)
                 .disabled(correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("confirm.update")
@@ -329,13 +331,12 @@ struct SuggestionView: View {
 
 private struct SchedulePreview: View {
     let steps: [RestStep]
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private func instruction(_ plan: RestPlan) -> String {
         switch plan {
         case .ease: "轻轻活动肩膀和手腕"
         case .view: "看看窗外或远处"
-        case .walk: "在附近走一圈再回座"
+        case .walk: "在附近走一圈，再回到座位上"
         case .quiet: "舒服地坐一会儿"
         default: plan.title
         }
@@ -354,18 +355,14 @@ private struct SchedulePreview: View {
         let step = steps[index]
         let time = "\(step.seconds / 60) 分钟"
         let text = instruction(step.plan)
-        let stacked = typeSize >= .xxLarge
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-                             : AnyLayout(HStackLayout(spacing: 16))
         return HStack(spacing: 18) {
             Image(systemName: step.plan == .ease ? "figure.arms.open" : step.plan.symbol)
                 .font(.system(size: 26))
                 .frame(width: 34)
                 .foregroundStyle(RecessStyle.green)
-            layout {
+            AdaptiveRow(spacing: 16, rowSpacing: 3) {
                 Text(time).font(.headline)
-                    .fixedSize(horizontal: !stacked, vertical: true)
-                    .frame(minWidth: stacked ? nil : 70, alignment: .leading)
+                    .frame(minWidth: 70, alignment: .leading)
                 Text(text).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 6)

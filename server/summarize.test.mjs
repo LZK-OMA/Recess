@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const cli = fileURLToPath(new URL('./summarize.mjs', import.meta.url));
-const run = input => spawnSync(process.execPath, [cli], { input, encoding: 'utf8' });
+const run = (input, ...args) => spawnSync(process.execPath, [cli, ...args], { input, encoding: 'utf8' });
 const line = changes => '[relay.timing] ' + JSON.stringify({
   outcome: 'ok', timeoutMs: 2800, connection: 'new', last: 'checked', reasonDropped: false,
   sentMs: 20, headersMs: 520, bodyMs: 523, checkedMs: 525, totalMs: 526, ...changes
@@ -147,4 +147,58 @@ test('empty, malformed or inconsistent input never yields a partial report or ec
   assert.equal(empty.status, 1);
   assert.match(empty.stderr, /未找到/);
   assert.doesNotMatch(empty.stderr, /private-content/);
+});
+
+const start = ['[Recess.timing] stage=send ms=0', '[Recess.timing] stage=analyze ms=5'];
+const arrived = [...start, '[Recess.ai] acceptedCard', '[Recess.timing] stage=terminal ms=824'];
+const late = [...start, '[Recess.ai] relayTimeout', '[Recess.timing] stage=terminal ms=2848',
+  '[Recess.timing] stage=localVisible ms=2871'];
+const check = (clicks, ...lines) => run(lines.flat().join('\n'), '--verify', String(clicks));
+
+test('simulator capture emits only fixed Debug review events and never raw console text', () => {
+  const stream = ['private-content', '[Recess.ai] private-content', '[Recess.review] action.private-content',
+    '2.34 ' + start[0], start[1], '[Recess.review] sound.missing', '[Recess.ai] rejected.soundMismatch',
+    '[Recess.timing] stage=terminal ms=25', '[Recess.timing] stage=localVisible ms=585',
+    '[Recess.timing] stage=terminal ms=20 private-content', line({ note: 'private-content' })];
+  const captured = run(stream.join('\r\n'), '--app-events');
+  assert.equal(captured.status, 0);
+  assert.equal(captured.stdout, [...start, ...stream.slice(5, 9)].join('\n') + '\n');
+  assert.doesNotMatch(captured.stdout + captured.stderr, /private-content|relay\.timing/);
+  const result = check(1, captured.stdout, line({}));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /采纳 0 次，回退可见 1 次/);
+});
+
+test('R13 missing the entire second App event is detected without inventing its latency', () => {
+  const relay = [line(timeout), line({ totalMs: 796 })];
+  const missing = check(2, relay, late);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /实际点击 2 次，代理 2 次，App 发送 1 次，终态 1 次/);
+  const full = check(2, relay, late, arrived);
+  assert.equal(full.status, 0, full.stderr);
+  assert.match(full.stdout, /采纳 1 次，回退可见 1 次/);
+  assert.match(full.stdout, /send→terminal \(ms\) n=2 p50=824 p95=2848/);
+  assert.match(full.stdout, /send→localVisible \(ms\) n=1 p50=2871/);
+});
+
+test('strict foreground verification distinguishes consent dismissal, interrupted sends and mismatched logs', () => {
+  assert.equal(check(0).status, 0);
+  for (const result of [
+    check(1), check(0, arrived), check(1, arrived), check(1, line({})),
+    check(1, start, line(timeout)), check(1, line({}), arrived.slice(0, -1)),
+    check(1, line({}), start, arrived.at(-1)), check(1, line({}), arrived, late.at(-1)),
+    check(1, line(timeout), late.slice(0, -1)), check(1, line({}), late),
+    check(1, line(timeout), arrived), check(2, line({}), line(timeout), late, arrived),
+    check(1, line({}), arrived, '[Recess.ai] acceptedCard'),
+    check(1, line({}), start, '[Recess.ai] private-content', arrived.at(-1)),
+    check(1, line({}), start, '[Recess.review] sound.missing', arrived.slice(2)),
+    check(1, line({}), start, '[Recess.ai] rejected.soundMismatch', late.slice(3)),
+    check(1, line({ gap: 'overlap' }), arrived), check(-1, arrived),
+    check(1, line({}), '[Recess.ai] acceptedCard', arrived)
+  ]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /private-content|TypeError|SyntaxError/);
+  }
 });

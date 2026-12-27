@@ -32,6 +32,14 @@ final class RestViewModel {
     private(set) var lastVisibleMs: Int?
     private(set) var consentSheetClosed = false
 
+    // A piped console can buffer print() until after the app is terminated.
+    // Write each complete line directly, without changing process-wide buffering.
+    @ObservationIgnored var reviewOutput = FileHandle.standardOutput
+
+    private func emitReviewLine(_ line: String) {
+        try? reviewOutput.write(contentsOf: Data((line + "\n").utf8))
+    }
+
     // Relative times only. Never emit wall time, identifiers or request data.
     private enum TimingStage: String { case analyze, terminal, localVisible }
 
@@ -39,7 +47,7 @@ final class RestViewModel {
     private func trace(_ stage: TimingStage, since start: ContinuousClock.Instant) -> Int {
         let parts = start.duration(to: .now).components
         let ms = Int(parts.seconds * 1_000 + parts.attoseconds / 1_000_000_000_000_000)
-        print("[Recess.timing] stage=\(stage.rawValue) ms=\(ms)")
+        emitReviewLine("[Recess.timing] stage=\(stage.rawValue) ms=\(ms)")
         return ms
     }
 
@@ -69,17 +77,17 @@ final class RestViewModel {
         let code = event.rawValue + (reason.map { "." + $0.code } ?? "")
         if case let .progressMismatch(issue)? = reason {
             lastProgressIssue = issue
-            print("[Recess.review] progress.\(issue.rawValue)")
+            emitReviewLine("[Recess.review] progress.\(issue.rawValue)")
         } else if case let .actionMismatch(issue)? = reason {
             lastActionIssue = issue
-            print("[Recess.review] action.\(issue.rawValue)")
+            emitReviewLine("[Recess.review] action.\(issue.rawValue)")
         } else if reason == .soundMissing {
-            print("[Recess.review] sound.missing")
+            emitReviewLine("[Recess.review] sound.missing")
         } else if reason == .soundMismatch {
-            print("[Recess.review] sound.conflict")
+            emitReviewLine("[Recess.review] sound.conflict")
         }
         lastReviewCode = code
-        print("[Recess.ai] \(code)")
+        emitReviewLine("[Recess.ai] \(code)")
         if let sendTime { lastTerminalMs = trace(.terminal, since: sendTime) }
         #endif
     }
@@ -373,7 +381,7 @@ final class RestViewModel {
         var updated = confirmed
         updated.minutes = nil
         draft = updated
-        previewNotice = "请重新选择 1～30 分钟的整数时长。"
+        previewNotice = "请重新选择 1～30 分钟，按整分钟计。"
     }
 
     private func selectPlan() {
@@ -439,7 +447,7 @@ final class RestViewModel {
         if let authorizedAt {
             sendTime = authorizedAt
             consentSheetClosed = false
-            print("[Recess.timing] stage=send ms=0")
+            emitReviewLine("[Recess.timing] stage=send ms=0")
             trace(.analyze, since: authorizedAt)
         }
         #endif
@@ -476,9 +484,17 @@ final class RestViewModel {
         }
     }
 
+    private var timeoutNotice: String {
+        #if DEBUG && RECESS_FIXTURE
+        return "等待超时，已为你安排安静休息。"
+        #else
+        return sendingOnline ? "AI 响应超时，已为你安排安静休息。" : "等待超时，已为你安排安静休息。"
+        #endif
+    }
+
     @MainActor
     private func expire(id: UUID) {
-        fallback(id: id, event: .clientDeadline, notice: "等待超时，已切回本地方案。")
+        fallback(id: id, event: .clientDeadline, notice: timeoutNotice)
     }
 
     @MainActor
@@ -513,41 +529,41 @@ final class RestViewModel {
             preview = checked
             if !hasManualCard { draftCard = card }
             if online && noTask {
-                previewNotice = "没有明确的学习进度或下一步，已保留原话。"
+                previewNotice = "已保留你的留言，你也可以手动补充学习进度。"
             }
             selectPlan()
         } catch let reason as SuggestionRejection {
             fallback(id: id, event: .rejected, reason: reason,
-                     notice: localNotice("没能核实这次的建议。"))
+                     notice: localNotice("这次的建议不太符合你的需求。"))
         } catch CorrectionIssue.unsupportedDuration {
             record(.unsupportedDuration)
             reselectDuration(keeping: tightenedDraft(for: request))
         } catch CorrectionIssue.noChanges {
             if online {
-                fallback(id: id, event: .noChanges, notice: "无法确认新条件，已改为静休。可点「修改需求」手动调整。")
+                fallback(id: id, event: .noChanges, notice: "暂时没看懂你想调整什么，已改为安静休息。你可以返回首页调整。")
                 return
             }
             cancelRequest()
-            previewNotice = "没识别到新的条件，已保留原方案。也可以点「修改需求」手动调整。"
+            previewNotice = "暂时没看懂你想调整什么，已保留原方案。"
         } catch DeepSeekAssistant.Failure.tooLong {
-            fallback(id: id, event: .invalidInput, notice: "内容过长，未发送。可缩短留言后重试。")
+            fallback(id: id, event: .invalidInput, notice: "内容太长，未发送。请缩短留言后重试。")
         } catch DeepSeekAssistant.Failure.relayTimeout {
-            fallback(id: id, event: .relayTimeout, notice: "等待超时，已切回本地方案。")
+            fallback(id: id, event: .relayTimeout, notice: timeoutNotice)
         } catch let error as URLError where error.code == .timedOut {
-            fallback(id: id, event: .transportTimeout, notice: "等待超时，已切回本地方案。")
+            fallback(id: id, event: .transportTimeout, notice: timeoutNotice)
         } catch is URLError {
-            fallback(id: id, event: .transportFailure, notice: localNotice("暂时连不上整理服务。"))
+            fallback(id: id, event: .transportFailure, notice: localNotice("暂时无法连接 AI 服务。"))
         } catch DeepSeekAssistant.Failure.unavailable {
-            fallback(id: id, event: .relayFailure, notice: localNotice("这次没整理好。"))
+            fallback(id: id, event: .relayFailure, notice: localNotice("暂时无法生成建议。"))
         } catch {
-            fallback(id: id, event: .decodingFailure, notice: localNotice("这次没整理好。"))
+            fallback(id: id, event: .decodingFailure, notice: localNotice("暂时无法生成建议。"))
         }
     }
 
     private func localNotice(_ message: String) -> String {
         message + (draftCard?.isEmpty == false
-            ? "返回卡已保留，可以直接休息。"
-            : "可以直接休息，也可以手动整理返回卡。")
+            ? "学习记录已保留，可以直接休息。"
+            : "可以直接休息，也可以手动记录学习进度。")
     }
 
     /// Leave the proposed routine behind, retaining any previously checked

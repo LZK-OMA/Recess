@@ -3,7 +3,6 @@ import SwiftUI
 struct ResultView: View {
     let model: RestViewModel
     let session: RestSession
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     // An explicitly empty summary means there is no study task. A missing
     // summary with a note still has the user's own words to show.
@@ -15,7 +14,7 @@ struct ResultView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     illustration
                     if noTask {
-                        Text("现在想接着学吗？")
+                        Text("准备好继续学习了吗？")
                             .font(.recessSerif(28))
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 22)
@@ -41,50 +40,39 @@ struct ResultView: View {
     }
 
     private var illustration: some View {
-        let title = Text("休息结束了")
-            .font(.recessSerif(32, relativeTo: .largeTitle))
-            .accessibilityAddTraits(.isHeader)
-        return VStack(alignment: .leading, spacing: 8) {
-            if typeSize >= .xxLarge {
-                title.padding(.horizontal, 20)
-                WindowScene(name: "WindowReturn", aspect: 1.55)
-            } else {
-                ZStack(alignment: .topLeading) {
-                    WindowScene(name: "WindowReturn", aspect: 1.55)
-                    GeometryReader { proxy in
-                        title
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .frame(width: proxy.size.width * 0.43, alignment: .leading)
-                            .padding(.leading, 20)
-                            .frame(height: proxy.size.height * 0.58)
-                            .background {
-                                RadialGradient(colors: [RecessStyle.paper.opacity(0.68), .clear],
-                                               center: .center, startRadius: 5, endRadius: proxy.size.width * 0.27)
-                            }
-                    }
-                    .aspectRatio(1.55, contentMode: .fit)
+        WindowScene(name: "WindowReturn", aspect: 1.55)
+            .overlay {
+                GeometryReader { proxy in
+                    Text(session.latestEndedEarly == false ? "休息时间到了" : "休息已结束")
+                        .font(.recessSerif(28, relativeTo: .title))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("result.title")
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                        .frame(width: proxy.size.width * 0.43, alignment: .leading)
+                        .padding(.leading, 20)
+                        .frame(height: proxy.size.height * 0.58)
+                        .background {
+                            RadialGradient(colors: [RecessStyle.paper.opacity(0.68), .clear],
+                                           center: .center, startRadius: 5, endRadius: proxy.size.width * 0.27)
+                        }
                 }
             }
-        }
     }
 
     private var feedback: some View {
         VStack(alignment: .leading, spacing: 16) {
-            let layout = typeSize >= .xxLarge
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-                : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                Text("这次休息感觉怎么样？")
+            AdaptiveRow(rowSpacing: 6) {
+                Text("休息后感觉怎么样？")
                     .font(.title3.bold())
                     .accessibilityAddTraits(.isHeader)
-                if typeSize < .xxLarge { Spacer(minLength: 0) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text("选填").font(.subheadline).foregroundStyle(RecessStyle.muted)
                     .accessibilityLabel("选填，跳过也可以")
             }
             .padding(.horizontal, 3)
 
-            layout {
+            AdaptiveRow(rowSpacing: 6) {
                 ForEach(Energy.allCases, id: \.self) { value in
                     feedbackButton(value)
                 }
@@ -94,10 +82,8 @@ struct ResultView: View {
 
     private func feedbackButton(_ value: Energy) -> some View {
         let selected = session.feedback == value
-        let layout = typeSize >= .xxLarge
-            ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 9))
         return Button { model.rate(value) } label: {
-            layout {
+            VStack(spacing: 9) {
                 EnergyFace(energy: value)
                     .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .frame(width: 32, height: 32)
@@ -107,7 +93,7 @@ struct ResultView: View {
             .foregroundStyle(RecessStyle.green)
             .padding(.vertical, 12)
             .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity, minHeight: typeSize >= .xxLarge ? 60 : 96)
+            .frame(maxWidth: .infinity, minHeight: 96)
             .background(selected ? RecessStyle.sage : .clear, in: .rect(cornerRadius: 11))
             .overlay {
                 RoundedRectangle(cornerRadius: 11)
@@ -133,19 +119,35 @@ struct ResultView: View {
 
     private var actions: some View {
         VStack(spacing: 4) {
-            ActionButton(title: "接着学", action: model.leave)
+            if !session.note.isEmpty {
+                Text(session.card?.isEmpty == false
+                     ? "选择「继续学习」或「今天就到这里」后，本次留言和学习记录将被清除。"
+                     : "选择「继续学习」或「今天就到这里」后，本次留言将被清除。")
+                    .font(.footnote)
+                    .foregroundStyle(RecessStyle.muted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+                    .accessibilityIdentifier("result.leaveNotice")
+            }
+            ActionButton(title: "继续学习", action: model.leave)
                 .accessibilityIdentifier("result.resume")
-            let layout = typeSize >= .xxLarge
-                ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 0))
-            layout {
-                ActionButton(title: "再歇 1 分钟", symbol: "timer", primary: false, action: model.extend)
-                    .accessibilityIdentifier("result.extend")
-                if typeSize < .xxLarge {
+            let extend = ActionButton(title: "再休息 1 分钟", symbol: "timer", primary: false, action: model.extend)
+                .accessibilityIdentifier("result.extend")
+            let done = ActionButton(title: "今天就到这里", primary: false, action: model.leave)
+                .accessibilityIdentifier("result.done")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    extend
                     Rectangle().fill(RecessStyle.green.opacity(0.35)).frame(width: 1, height: 22)
                         .accessibilityHidden(true)
+                    done
                 }
-                ActionButton(title: "今天先到这", primary: false, action: model.leave)
-                    .accessibilityIdentifier("result.done")
+                VStack(spacing: 6) {
+                    extend
+                    done
+                }
             }
         }
     }

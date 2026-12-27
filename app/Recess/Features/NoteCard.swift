@@ -11,7 +11,6 @@ struct NoteCard: View {
     let text: String
     var preview = false
     var onCoverChange: (Bool) -> Void = { _ in }
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingOriginal = false
     @State private var editing: NoteEditTarget?
     @State private var deleting = false
@@ -22,7 +21,7 @@ struct NoteCard: View {
     private var hasSummary: Bool { model.returnCard?.isEmpty == false }
     private var title: String {
         guard hasSummary else { return "你的留言" }
-        return model.returnCard?.nextAction == nil ? "刚才的进度" : "回来第一步"
+        return model.returnCard?.nextAction == nil ? "已有进度" : "下一步"
     }
 
     var body: some View {
@@ -34,7 +33,7 @@ struct NoteCard: View {
                 if showingOriginal {
                     message(text, secondary: true)
                     HStack {
-                        Button("编辑原话") { openEditor(.original) }
+                        Button("编辑留言") { openEditor(.original) }
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("note.edit")
                         if preview {
@@ -45,12 +44,11 @@ struct NoteCard: View {
                 }
             } else if !noStudyTask || showingOriginal {
                 message(text, secondary: noStudyTask)
-                Button("手动整理返回卡") { openEditor(.card) }
+                Button("手动记录学习进度") { openEditor(.card) }
                     .font(.subheadline.weight(.semibold))
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("card.edit")
             }
-            if typeSize.isAccessibilitySize { noteActions }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
@@ -67,7 +65,7 @@ struct NoteCard: View {
                 if preview { showingOriginal = true }
             }
         }
-        .confirmationDialog(hasSummary ? "删除原话和返回卡？" : "删除本次留言？",
+        .confirmationDialog(hasSummary ? "删除本次留言和学习记录？" : "删除本次留言？",
                             isPresented: $deleting, titleVisibility: .visible) {
             Button("删除留言", role: .destructive) { model.editNote("") }
             Button("取消", role: .cancel) {}
@@ -82,53 +80,46 @@ struct NoteCard: View {
     }
 
     private var header: some View {
-        let layout = typeSize >= .xxLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(spacing: 4))
-        return layout {
-            if noStudyTask {
-                originalToggle
-            } else {
-                Label {
-                    Text(title)
-                } icon: {
-                    Image(systemName: "bookmark.fill")
-                        .foregroundStyle(RecessStyle.bookmark)
-                        .font(preview ? .headline : .title2)
+        AdaptiveRow(spacing: 4) {
+            Group {
+                if noStudyTask {
+                    originalToggle
+                } else {
+                    Label {
+                        Text(title)
+                    } icon: {
+                        Image(systemName: "bookmark.fill")
+                            .foregroundStyle(RecessStyle.bookmark)
+                            .font(preview ? .headline : .title2)
+                    }
+                    .font(preview ? .subheadline.bold() : .headline)
+                    .accessibilityAddTraits(.isHeader)
                 }
-                .font(preview ? .subheadline.bold() : .headline)
-                .accessibilityAddTraits(.isHeader)
             }
-            if typeSize < .xxLarge { Spacer(minLength: 0) }
-            if !typeSize.isAccessibilitySize { noteActions }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            noteActions
         }
         .foregroundStyle(RecessStyle.green)
         .fixedSize(horizontal: false, vertical: true)
     }
 
     private var noteActions: some View {
-        let large = typeSize.isAccessibilitySize
-        return HStack(spacing: large ? 20 : 0) {
+        HStack(spacing: 0) {
             Button { openEditor(hasSummary ? .card : .original) } label: {
-                actionLabel("编辑", symbol: "pencil")
+                actionIcon("pencil")
             }
-            .accessibilityLabel(hasSummary ? "编辑返回卡" : "编辑留言")
+            .accessibilityLabel(hasSummary ? "编辑学习记录" : "编辑留言")
             .accessibilityIdentifier(hasSummary ? "card.edit" : "note.edit")
             if !preview || !hasSummary { deleteButton }
         }
-        .padding(.trailing, large ? 0 : -10)
+        .padding(.trailing, -10)
     }
 
-    private func actionLabel(_ title: String, symbol: String) -> some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                Text(title).font(.body.weight(.medium))
-            } else {
-                Image(systemName: symbol).font(.title3.weight(.medium))
-            }
-        }
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
+    private func actionIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.title3.weight(.medium))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     private var deleteButton: some View {
@@ -136,7 +127,7 @@ struct NoteCard: View {
             if model.preparing { model.keepOriginal() }
             deleting = true
         } label: {
-            actionLabel("删除", symbol: "trash")
+            actionIcon("trash")
         }
         .accessibilityLabel("删除留言")
         .accessibilityIdentifier("note.delete")
@@ -145,7 +136,7 @@ struct NoteCard: View {
     private var originalToggle: some View {
         Button { showingOriginal.toggle() } label: {
             HStack(spacing: 6) {
-                Text(showingOriginal ? "收起原话" : "查看原话")
+                Text(showingOriginal ? "收起留言" : "查看留言")
                 Image(systemName: showingOriginal ? "chevron.up" : "chevron.right")
                     .font(.footnote.weight(.semibold))
             }
@@ -176,14 +167,16 @@ struct NoteCard: View {
                 .privacySensitive()
         }
         if card.nextAction != nil, let progress = card.progress {
-            let layout = typeSize >= .xxLarge
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 5))
-            layout {
-                Text("刚才的进度")
-                    .fixedSize(horizontal: typeSize < .xxLarge, vertical: true)
-                if typeSize < .xxLarge { Text("·").accessibilityHidden(true) }
-                message(progress, secondary: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("已有进度")
+                    Text("·").accessibilityHidden(true)
+                    message(progress, secondary: true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("已有进度")
+                    message(progress, secondary: true)
+                }
             }
             .font(preview ? .subheadline : .body)
             .foregroundStyle(RecessStyle.muted)
@@ -250,7 +243,7 @@ private struct NoteEditor: View {
                 .foregroundStyle(active ? RecessStyle.green : RecessStyle.muted)
         } footer: {
             if field == .progress {
-                Text("两项都清空后保存，就会恢复显示原话。")
+                Text("清空两项并保存后，将只显示原始留言。")
             }
         }
     }
@@ -260,14 +253,14 @@ private struct NoteEditor: View {
             VStack(alignment: .leading) {
                 if target == .card {
                     Form {
-                        cardField(.nextAction, title: "回来第一步", text: $nextAction)
-                        cardField(.progress, title: "刚才的进度", text: $progress)
-                        Section("原话") { Text(verbatim: original) }
+                        cardField(.nextAction, title: "休息后先做什么？", text: $nextAction)
+                        cardField(.progress, title: "刚才做到哪了？", text: $progress)
+                        Section("原始留言") { Text(verbatim: original) }
                     }
                     .scrollDismissesKeyboard(.interactively)
                 } else {
                     if model.returnCard?.isEmpty == false {
-                        Text("修改原话会清除已整理的进度和下一步。")
+                        Text("修改留言后，已整理的学习记录将被清除。")
                             .font(.subheadline).foregroundStyle(RecessStyle.muted)
                             .padding(.horizontal)
                     }
@@ -280,7 +273,7 @@ private struct NoteEditor: View {
                 }
             }
             .privacySensitive()
-            .navigationTitle(target == .card ? "编辑返回卡" : "编辑留言")
+            .navigationTitle(target == .card ? "编辑学习记录" : "编辑留言")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {

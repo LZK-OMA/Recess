@@ -75,13 +75,13 @@
       "silent": true,
       "input": "脑子有点累，想出去走走，可电脑没人看。接口有 10 条，回来看看筛完剩几条。",
       "history": [
-        {"scene": "图书馆", "minutes": 3, "need": "mental_tired", "plan": "quiet", "energy": "更累"},
-        {"scene": "图书馆", "minutes": 3, "need": "mental_tired", "plan": "view", "energy": "恢复了些"}
+        {"scene": "图书馆", "minutes": 3, "need": "mental_tired", "plan": "quiet", "energy": "更累了"},
+        {"scene": "图书馆", "minutes": 3, "need": "mental_tired", "plan": "view", "energy": "好一些了"}
       ],
       "expected": {
         "suggest": "view",
         "exclude": ["walk", "guide"],
-        "reason": "上次在图书馆看向远处后，你选了恢复了些。",
+        "reason": "之前在图书馆这样休息后，你觉得状态好一些了。",
         "progress": "接口返回了 10 条数据",
         "next_action": "看看筛选后还剩几条"
       }
@@ -111,7 +111,7 @@
         "suggest": "quiet",
         "exclude": ["walk", "guide"],
         "raw_note": "别开声音。回来核对表格第二列。",
-        "status": "本地方案，保留原话"
+        "status": "已保留你的留言"
       }
     }
   ]

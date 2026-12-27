@@ -12,11 +12,11 @@ struct HomeView: View {
     @State private var voiceOpen = false
     @State private var controlsHeight: CGFloat = 0
     @FocusState private var editing: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .headline) private var minuteWidth: CGFloat = 76
+    @ScaledMetric(relativeTo: .subheadline) private var feelingWidth: CGFloat = 60
+    @ScaledMetric(relativeTo: .body) private var editorHeight: CGFloat = 126
 
-    private var roomy: Bool { typeSize >= .xxLarge }
-    private var pinActions: Bool { typeSize.isAccessibilitySize && !writing }
     private var expandedPlan: Bool {
         !model.draft.feelings.isEmpty || model.plan != .quiet || model.matchesHistory
             || model.draft.need != nil || model.draft.wantsWalk || model.draft.wantsGuide
@@ -28,16 +28,17 @@ struct HomeView: View {
             // Let a longer recommendation borrow space from the illustration,
             // never from the tap targets. Short screens can still scroll.
             let artwork = min(proxy.size.width / 1.5, max(160, proxy.size.height - controlsHeight))
+            let width = proxy.size.width - 2 * RecessStyle.inset
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(spacing: 0) {
                         header(height: artwork).id("top")
                         VStack(alignment: .leading, spacing: 0) {
-                            duration
+                            duration(width: width)
                             planSection
-                            if !pinActions { startActions }
+                            startActions
                             Divider().padding(.top, 6).padding(.bottom, 14)
-                            feelings
+                            feelings(width: width)
                             noteSection(scroll: scroll).padding(.top, 14)
                         }
                         .padding(.horizontal, RecessStyle.inset)
@@ -48,17 +49,9 @@ struct HomeView: View {
                         }
                     }
                 }
+                .accessibilityIdentifier("home.scroll")
                 .scrollDismissesKeyboard(.interactively)
                 .scrollBounceBehavior(.basedOnSize)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if pinActions {
-                        startActions
-                            .padding(.horizontal, RecessStyle.inset)
-                            .padding(.vertical, 8)
-                            .background(RecessStyle.paper)
-                            .overlay(alignment: .top) { Divider() }
-                    }
-                }
                 .onChange(of: writing) { _, open in
                     if open { reveal("message", in: scroll) }
                 }
@@ -94,7 +87,7 @@ struct HomeView: View {
         .sheet(isPresented: $choosingDuration) {
             DurationPicker(initial: model.draft.minutes ?? 5,
                            apply: model.chooseMinutes)
-                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(360), .large])
+                .presentationDetents([.height(360), .large])
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -133,30 +126,33 @@ struct HomeView: View {
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier(typeSize == .accessibility5 ? "home.greeting.ax5" : "home.greeting")
-                .padding(.top, roomy ? 6 : height * 0.11)
+                .accessibilityIdentifier("home.greeting")
+                .padding(.top, height * 0.11)
                 .padding(.bottom, 12)
             Spacer(minLength: 0)
         }
         .padding(.leading, 20)
-        .frame(maxWidth: .infinity, minHeight: roomy ? 0 : height, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: height, alignment: .topLeading)
         .background {
-            if !roomy {
-                GeometryReader { proxy in
-                    WindowScene(name: "WindowHome", aspect: proxy.size.width / height)
-                        .overlay {
-                            LinearGradient(colors: [RecessStyle.paper.opacity(0.65), .clear],
-                                           startPoint: .leading, endPoint: .center)
-                        }
-                }
+            GeometryReader { proxy in
+                WindowScene(name: "WindowHome", aspect: proxy.size.width / height)
+                    .overlay {
+                        LinearGradient(colors: [RecessStyle.paper.opacity(0.65), .clear],
+                                       startPoint: .leading, endPoint: .center)
+                    }
             }
         }
     }
 
-    private var duration: some View {
+    private func columns(_ maximum: Int, width: CGFloat, minimum: CGFloat, spacing: CGFloat) -> [GridItem] {
+        let capacity = Int((width + spacing) / (minimum + spacing))
+        let count = max(1, min(maximum, capacity))
+        return Array(repeating: GridItem(.flexible(), spacing: spacing), count: count)
+    }
+
+    private func duration(width: CGFloat) -> some View {
         VStack(spacing: 8) {
-            let columns = typeSize.isAccessibilitySize ? 1 : roomy ? 2 : 4
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+            LazyVGrid(columns: columns(4, width: width, minimum: minuteWidth, spacing: 6), spacing: 6) {
                 ForEach(RestDraft.shortcuts, id: \.self) { minutes in
                     minuteButton(minutes) {
                         editing = false
@@ -232,8 +228,7 @@ struct HomeView: View {
 
     private var startTitle: String {
         guard let minutes = model.draft.minutes else { return "请先选择时长" }
-        let separator = typeSize.isAccessibilitySize ? "\n" : " · "
-        return "\(model.displayStartTitle)\(separator)\(minutes) 分钟"
+        return "\(model.displayStartTitle) · \(minutes) 分钟"
     }
 
     private var startActions: some View {
@@ -248,28 +243,36 @@ struct HomeView: View {
     }
 
     private var conditionSummary: some View {
-        let layout = roomy || model.routine.isCombination
+        let layout = model.routine.isCombination
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(spacing: 10))
         return layout {
-            let planLayout = roomy ? AnyLayout(VStackLayout(alignment: .leading))
-                                   : AnyLayout(HStackLayout(spacing: 6))
-            planLayout {
+            HStack(spacing: 6) {
                 Image(systemName: model.plan.symbol).font(.title3).accessibilityHidden(true)
-                Text(model.displayPlanTitle).font(.headline).accessibilityIdentifier("home.plan")
-                Text(model.plan == .walk ? "· 离座" : model.plan == .guide ? "· 耳机" : "· 静音")
-                    .font(.callout.weight(.medium))
+                let title = Text(model.displayPlanTitle).font(.headline).accessibilityIdentifier("home.plan")
+                let status = model.plan == .walk ? "离座" : model.plan == .guide ? "耳机" : "静音"
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        title
+                        Text("· \(status)")
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        title
+                        Text(status)
+                    }
+                }
+                .font(.callout.weight(.medium))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityHint(model.plan == .walk ? "离座，静音" : "不离座")
-            if !roomy && !model.routine.isCombination { Divider().frame(height: 20) }
+            if !model.routine.isCombination { Divider().frame(height: 20) }
             Button {
                 editing = false
                 adjusting.toggle()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "slider.horizontal.3")
-                    Text(adjusting ? "收起条件" : "调整条件")
+                    Text(adjusting ? "收起偏好" : "调整偏好")
                     Image(systemName: adjusting ? "chevron.up" : "chevron.right").font(.caption.bold())
                 }
                 .frame(minHeight: 44)
@@ -280,17 +283,15 @@ struct HomeView: View {
     }
 
     private var planControls: some View {
-        let layout = roomy ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                           : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+        AdaptiveRow(spacing: 12, rowSpacing: 2) {
             if model.canSwap {
                 Button(action: model.swap) {
-                    Label("换一个", systemImage: "arrow.triangle.2.circlepath").frame(minHeight: 44)
+                Label("换个方案", systemImage: "arrow.triangle.2.circlepath").frame(minHeight: 44)
                 }
                 .accessibilityIdentifier("home.swap")
             }
             if model.routine.hasView {
-                Button("这里看不到远处", action: model.excludeDistantView)
+                Button("不方便远眺", action: model.excludeDistantView)
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("home.excludeView")
             }
@@ -326,20 +327,20 @@ struct HomeView: View {
             .accessibilityIdentifier("home.movement")
             Menu {
                 Button("静音") { setGuide(false) }
-                Button("听引导（需耳机）") { setGuide(true) }
+                Button("语音引导（需耳机）") { setGuide(true) }
                     .disabled(!RestPlan.guide.supports(minutes: model.draft.minutes ?? 0))
             } label: {
-                condition("声音", model.draft.wantsGuide ? "听引导（需耳机）" : "静音", "headphones")
+                condition("声音", model.draft.wantsGuide ? "语音引导（需耳机）" : "静音", "headphones")
             }
             .accessibilityIdentifier("home.sound")
             if model.draft.quietRequested || model.draft.unverifiedDescription {
-                Text(model.draft.quietRequested ? "选择了「只想安静」，本次保持原位静音。" : "原话未经核对时，只提供原位静休和只计时。")
+                Text(model.draft.quietRequested ? "你选了「只想安静」，这次不离座，也不播放声音。" : "暂未确认你的需求，可以先安静休息或只计时。")
                     .font(.footnote).foregroundStyle(RecessStyle.muted).padding(.bottom, 8)
             }
             if !RestPlan.guide.supports(minutes: model.draft.minutes ?? 0) {
                 Text(model.draft.supportsWalk
-                     ? "想听耳机引导，可以选 3 或 5 分钟。"
-                     : "走动需要至少 3 分钟。耳机引导可选 3 或 5 分钟。")
+                     ? "想听语音引导，可以选 3 或 5 分钟。"
+                     : "走动至少需要 3 分钟。想听语音引导，可以选 3 或 5 分钟。")
                     .font(.footnote).foregroundStyle(RecessStyle.muted).padding(.bottom, 8)
                     .accessibilityIdentifier("home.activityLimits")
             }
@@ -374,14 +375,11 @@ struct HomeView: View {
         model.draft = draft
     }
 
-    private var feelings: some View {
+    private func feelings(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            let heading = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout())
-            heading {
+            AdaptiveRow {
                 Text("现在感觉怎么样？").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                if !typeSize.isAccessibilitySize { Spacer() }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if model.draft.feelings.isEmpty {
                     Text("可跳过").font(.subheadline).foregroundStyle(RecessStyle.muted)
                 } else {
@@ -391,8 +389,7 @@ struct HomeView: View {
                 }
             }
             .frame(minHeight: 35)
-            let columns = typeSize.isAccessibilitySize ? 1 : roomy ? 2 : 5
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 8) {
+            LazyVGrid(columns: columns(5, width: width, minimum: feelingWidth, spacing: 4), spacing: 8) {
                 ForEach(RestFeeling.common, id: \.self) { feeling in
                     feelingButton(feeling)
                 }
@@ -406,8 +403,7 @@ struct HomeView: View {
             let extra = RestFeeling.allCases.filter { !RestFeeling.common.contains($0) &&
                 (moreFeelings || model.draft.feelings.contains($0)) }
             if !extra.isEmpty {
-                let count = roomy ? 1 : 2
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: count)) {
+                LazyVGrid(columns: columns(2, width: width, minimum: feelingWidth * 2, spacing: 8)) {
                     ForEach(extra, id: \.self) { feeling in
                         Choice(title: feeling.title, selected: model.draft.feelings.contains(feeling)) {
                             model.toggleFeeling(feeling)
@@ -464,7 +460,7 @@ struct HomeView: View {
         #if targetEnvironment(simulator)
         return "按情况安排休息"
         #else
-        return "保留原话，手动整理"
+        return "保留留言，手动整理"
         #endif
     }
 
@@ -474,11 +470,9 @@ struct HomeView: View {
     }
 
     private var assistantEntry: some View {
-        let layout = roomy ? AnyLayout(VStackLayout(spacing: 8))
-                           : AnyLayout(HStackLayout(spacing: 10))
-        return layout {
+        AdaptiveRow(spacing: 10, rowSpacing: 8) {
             entryButton(personal: false, title: assistantTitle, detail: assistantDetail)
-            entryButton(personal: true, title: "给自己留句话", detail: "本机便签，不改方案")
+            entryButton(personal: true, title: "给自己留句话", detail: "只存在本机，不影响安排")
         }
     }
 
@@ -519,7 +513,7 @@ struct HomeView: View {
                         .accessibilityIdentifier("home.collapseNote")
                 }
                 editor
-                Button(model.isPersonalNote ? "也想用它调整休息" : "切换为纯便签") {
+                Button(model.isPersonalNote ? "用这段话安排休息" : "仅作为便签") {
                     editing = false
                     model.setPersonalNote(!model.isPersonalNote)
                 }
@@ -534,7 +528,7 @@ struct HomeView: View {
                         assistance
                     }
                     #if !targetEnvironment(simulator)
-                    Text("当前设备不联网。切换为纯便签后，可按感受选休息方式。")
+                    Text("当前版本不支持联网推荐。选「仅作为便签」后，可以按感受选择休息方式。")
                         .font(.footnote).foregroundStyle(RecessStyle.muted)
                     #endif
                 }
@@ -567,7 +561,7 @@ struct HomeView: View {
                     editing = false
                     model.suggest(simulate: false)
                 } label: {
-                    Label("查看方案与编辑返回卡", systemImage: "square.and.pencil")
+                    Label("查看休息方案和学习记录", systemImage: "square.and.pencil")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .disabled(model.draft.minutes == nil)
@@ -590,7 +584,7 @@ struct HomeView: View {
         }
         #if targetEnvironment(simulator)
         if model.previewMode == .off {
-            ActionButton(title: "核对后让 AI 帮我选", symbol: "sparkles") {
+            ActionButton(title: "确认发送内容", symbol: "sparkles") {
                 editing = false
                 model.requestDeepSeek()
             }
@@ -605,7 +599,7 @@ struct HomeView: View {
                 .focused($editing)
                 .scrollContentBackground(.hidden)
                 .padding(9)
-                .frame(height: typeSize.isAccessibilitySize ? 220 : 126)
+                .frame(height: min(editorHeight, 220))
                 .background(.white, in: .rect(cornerRadius: 15))
                 .overlay {
                     RoundedRectangle(cornerRadius: 15).stroke(RecessStyle.green.opacity(editing ? 1 : 0.2))
@@ -649,12 +643,12 @@ struct HomeView: View {
     }
 
     private var editorHint: String {
-        if model.isPersonalNote { return "只在回来时给你看，不会用来安排休息。" }
+        if model.isPersonalNote { return "这条便签只存在本机，不影响休息安排。" }
         if model.previewMode != .off { return "可以写下回来想做的事。本机模拟不会发送留言。" }
         #if targetEnvironment(simulator)
         return "可以一起写下回来想做的事。每次发送前都会请你确认。"
         #else
-        return "本机保留原话，可以手动填写返回卡。"
+        return "留言只存在本机，你可以手动记录学习进度。"
         #endif
     }
 }

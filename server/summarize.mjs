@@ -99,10 +99,62 @@ function fail(message) {
   process.exitCode = 1;
 }
 
-async function main() {
-  if (process.argv.length > 2 || process.stdin.isTTY) {
-    return fail('用法 node server/summarize.mjs < session.log');
+// Only these Debug categories may pass through the console filter. Neither
+// unknown lines nor arbitrary data from the simulator are copied to the log.
+const accepted = new Set(['acceptedCard', 'acceptedNoTask', 'preservedManual']);
+const codes = new Set([...accepted, 'unsupportedDuration', 'noChanges', 'invalidInput',
+  'clientDeadline', 'transportTimeout', 'relayTimeout', 'transportFailure', 'relayFailure', 'decodingFailure',
+  ...['invalidPlans', 'noFeasiblePlan', 'missingCard', 'emptyCard', 'durationMismatch', 'needMismatch',
+    'movementMismatch', 'soundMismatch', 'progressMismatch', 'actionMismatch'].map(x => 'rejected.' + x)]);
+const subcode = /^(?:(?:progress|action)\.(?:missing|outsideSource|partialClause|multipleClauses|wrongRole)|progress\.conflictingFacts|sound\.(?:missing|conflict))$/;
+const timeEvent = /^stage=(send|analyze|terminal|localVisible) ms=(\d+)$/;
+
+function appEvent(text) {
+  const match = text.match(/^(?:[\d.]+ )?\[Recess\.(timing|ai|review)\] (.*)$/);
+  if (!match) return;
+  const [, kind, value] = match;
+  const valid = kind === 'timing' ? timeEvent.test(value) :
+    kind === 'ai' ? codes.has(value) : subcode.test(value);
+  return { kind, value, valid };
+}
+
+// Strict mode is for serial, uninterrupted foreground attempts. Count actual
+// taps independently of either log, so a completely missing attempt is visible.
+function verify(expected, attempts, relay) {
+  const totals = `实际点击 ${expected} 次，代理 ${relay.length} 次，App 发送 ${attempts.length} 次，` +
+    `终态 ${attempts.filter(a => a.terminal !== undefined && a.code).length} 次`;
+  if (attempts.length !== expected || relay.length !== expected) {
+    return fail(`日志数量不一致。${totals}。请检查漏记、取消或额外请求。`);
   }
+  for (const [i, attempt] of attempts.entries()) {
+    const { code, terminal, localVisible, review } = attempt;
+    const error = message => fail(`第 ${i + 1} 次${message}。${totals}。`);
+    if (!code || terminal === undefined) return error('缺少终态，请单列中途取消或漏记');
+    const reason = /^rejected\.(sound|progress|action)Mismatch$/.exec(code)?.[1];
+    if (reason !== review?.split('.')[0]) return error('校验子码缺失或不匹配');
+    const fallback = !accepted.has(code) && code !== 'unsupportedDuration';
+    if (fallback !== (localVisible !== undefined)) {
+      return error(fallback ? '缺少回退可见时间' : '多出回退可见时间');
+    }
+    if ((accepted.has(code) || code.startsWith('rejected.')) && relay[i] !== 'ok' ||
+        code === 'relayTimeout' && relay[i] !== 'timeout' ||
+        code === 'relayFailure' && relay[i] !== 'failed') {
+      return error('代理与 App 结果不匹配，请检查顺序');
+    }
+  }
+  console.log(`日志对账通过。${totals}，采纳 ${attempts.filter(a => accepted.has(a.code)).length} 次，` +
+    `回退可见 ${attempts.filter(a => a.localVisible !== undefined).length} 次。`);
+  return true;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const capture = args.length === 1 && args[0] === '--app-events';
+  const strict = args.length === 2 && args[0] === '--verify' && /^(0|[1-9]\d*)$/.test(args[1]) && millis(Number(args[1]));
+  if ((args.length && !capture && !strict) || process.stdin.isTTY) {
+    return fail('用法 node server/summarize.mjs [--app-events | --verify 实际点击数] < session.log');
+  }
+  const attempts = [], relay = [];
   const groups = new Map();
   const app = { analyze: [], terminal: [], localVisible: [] };
   const visibilityDelays = [];
@@ -111,11 +163,27 @@ async function main() {
   for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     line++;
     const text = raw.trimStart();
+    const marker = appEvent(text);
+    if (capture) {
+      if (marker?.valid) console.log(`[Recess.${marker.kind}] ${marker.value}`);
+      continue;
+    }
+    if (strict && marker) {
+      if (!marker.valid) return fail(`第 ${line} 行 App 事件无效，未生成统计。`);
+      if (marker.kind !== 'timing') {
+        const attempt = attempts.at(-1);
+        if (lastStage !== 'analyze' || attempt.code || (marker.kind === 'review' && attempt.review)) {
+          return fail(`第 ${line} 行 App 事件重复或顺序错误，未生成统计。`);
+        }
+        if (marker.kind === 'ai') attempt.code = marker.value;
+        else attempt.review = marker.value;
+        continue;
+      }
+    }
     // App logs can have a timestamp from the test driver. A cancelled request
     // may end without a terminal marker. Never impute its missing duration.
-    const event = text.match(/^(?:[\d.]+ )?\[Recess\.timing\] (.*)$/);
-    if (event) {
-      const [, stage, elapsed] = event[1].match(/^stage=(send|analyze|terminal|localVisible) ms=(\d+)$/) ?? [];
+    if (marker?.kind === 'timing') {
+      const [, stage, elapsed] = marker.value.match(timeEvent) ?? [];
       const ms = Number(elapsed);
       const next = { send: 'analyze', analyze: 'terminal', terminal: 'localVisible' };
       if (!millis(ms) || (stage === 'send' ? ms !== 0 : next[lastStage] !== stage || ms < lastMs)) {
@@ -123,6 +191,10 @@ async function main() {
       }
       if (stage === 'send') sends++;
       else app[stage].push(ms);
+      if (strict) {
+        if (stage === 'send') attempts.push({});
+        else attempts.at(-1)[stage] = ms;
+      }
       if (stage === 'localVisible') visibilityDelays.push(ms - lastMs);
       lastStage = stage;
       lastMs = ms;
@@ -136,6 +208,10 @@ async function main() {
       return fail(`第 ${line} 行 [relay.timing] 格式或阶段时间无效，未生成统计。`);
     }
     const { row, times, control } = sample;
+    if (strict) {
+      if (control || row.gap === 'overlap') return fail(`第 ${line} 行不属于串行 App 测试，未生成统计。`);
+      relay.push(row.outcome);
+    }
     if (!groups.has(row.timeoutMs)) groups.set(row.timeoutMs, newGroup());
     const g = groups.get(row.timeoutMs);
     g.n++;
@@ -180,6 +256,8 @@ async function main() {
       g.longest = Math.max(g.longest, ++streak);
     }
   }
+  if (capture) return;
+  if (strict && (!verify(Number(args[1]), attempts, relay) || !sends)) return;
   if (!groups.size && !sends) return fail('未找到 [relay.timing] 或 [Recess.timing] 记录，未生成统计。');
   if (sends) {
     console.log(`App 点击发送 ${sends} 次，无终态 ${sends - app.terminal.length} 次`);

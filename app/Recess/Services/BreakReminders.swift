@@ -22,6 +22,9 @@ final class BreakReminders {
     @ObservationIgnored private var authorizationID: UUID?
     @ObservationIgnored private var endAt: Date?
     @ObservationIgnored private var scheduling: Task<Void, Never>?
+    #if DEBUG && targetEnvironment(simulator) && !RECESS_FIXTURE
+    let b01 = B01Trace()
+    #endif
 
     init() {
         #if DEBUG
@@ -120,6 +123,9 @@ final class BreakReminders {
                 } else {
                     scheduledEnd = endAt
                     notice = nil
+                    #if DEBUG && targetEnvironment(simulator) && !RECESS_FIXTURE
+                    b01?.scheduled(request, at: endAt)
+                    #endif
                 }
             } catch {
                 removePending()
@@ -131,5 +137,50 @@ final class BreakReminders {
     private func removePending() {
         scheduledEnd = nil
         center?.removePendingNotificationRequests(withIdentifiers: [identifier])
+        #if DEBUG && targetEnvironment(simulator) && !RECESS_FIXTURE
+        b01?.event(.removeRequested)
+        #endif
     }
 }
+
+#if DEBUG && targetEnvironment(simulator) && !RECESS_FIXTURE
+/// Only the opted-in simulator run writes a private, per-launch marker.
+/// Never include the notification text, the note, or an absolute timestamp.
+@MainActor
+final class B01Trace {
+    enum Event: String { case active, background, removeRequested }
+    private let file: URL
+    private var deadline: Date?
+    private var lines = ""
+
+    init?() {
+        guard !ProcessInfo.processInfo.arguments.contains("-recess-ui-testing"),
+              let flag = ProcessInfo.processInfo.environment["RECESS_B01"],
+              let token = UUID(uuidString: flag),
+              let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        else { return nil }
+        try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        file = cache.appendingPathComponent("recess-b01-\(token.uuidString).log")
+        write("ready")
+    }
+
+    func scheduled(_ request: UNNotificationRequest, at deadline: Date) {
+        self.deadline = deadline
+        let content = request.content
+        let generic = content.title.isEmpty && content.subtitle.isEmpty && content.body == "休息时间到了"
+        let once = request.trigger?.repeats == false
+        write("scheduled silent=\(content.sound == nil) generic=\(generic) once=\(once)")
+    }
+
+    func event(_ event: Event) {
+        if deadline != nil { write(event.rawValue) }
+    }
+
+    private func write(_ line: String) {
+        let remaining = deadline.map { " remainingMs=\(Int(($0.timeIntervalSinceNow * 1000).rounded()))" }
+        lines += line + (remaining ?? "") + "\n"
+        // Publish a complete snapshot immediately, even just before suspension.
+        try? lines.write(to: file, atomically: true, encoding: .utf8)
+    }
+}
+#endif

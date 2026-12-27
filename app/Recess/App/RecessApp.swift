@@ -25,15 +25,7 @@ struct RecessApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-recess-ui-testing-ax5") {
-                RestFlow(model: model, reminders: reminders).dynamicTypeSize(.accessibility5)
-            } else {
-                RestFlow(model: model, reminders: reminders)
-            }
-            #else
             RestFlow(model: model, reminders: reminders)
-            #endif
         }
     }
 }
@@ -91,6 +83,10 @@ private struct RestFlow: View {
             DeepSeekConsentView(consent: consent, model: model)
         }
         .onChange(of: phase, initial: true) { _, phase in
+            #if DEBUG && targetEnvironment(simulator) && !RECESS_FIXTURE
+            if phase == .active { reminders.b01?.event(.active) }
+            if phase == .background { reminders.b01?.event(.background) }
+            #endif
             if phase == .active {
                 model.refresh()
                 clockRevision += 1

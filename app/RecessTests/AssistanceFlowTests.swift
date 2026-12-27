@@ -45,7 +45,7 @@ final class AssistanceFlowTests: XCTestCase {
         model.suggest()
         try await settle(model)
         XCTAssertEqual(model.conditions.minutes, 5)
-        XCTAssertTrue(model.differences.contains { $0.contains("保留手选") })
+        XCTAssertTrue(model.differences.contains("你提到了 3 分钟，本次按你选择的 5 分钟安排。"))
     }
 
     func testOfflineGManualCardKeepsOriginalUntilDeleted() throws {

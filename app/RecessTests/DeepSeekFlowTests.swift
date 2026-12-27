@@ -101,7 +101,16 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertEqual(model.lastProgressIssue, expected == "rejected.progressMismatch" ? .partialClause : nil)
             #endif
             XCTAssertFalse(model.usingDeepSeek)
-            XCTAssertNotNil(model.previewNotice)
+            let notice = try XCTUnwrap(model.previewNotice)
+            if expected == "relayTimeout" || expected == "transportTimeout" {
+                #if DEBUG && RECESS_FIXTURE
+                XCTAssertEqual(notice, "等待超时，已为你安排安静休息。")
+                #else
+                XCTAssertEqual(notice, "AI 响应超时，已为你安排安静休息。")
+                #endif
+            } else {
+                XCTAssertTrue(notice.contains("可以直接休息，也可以手动记录学习进度。"))
+            }
             XCTAssertFalse(FileManager.default.fileExists(atPath: store.file.path))
             completeRest(model, minutes: 3, note: note)
         }
@@ -161,6 +170,49 @@ final class DeepSeekFlowTests: XCTestCase {
             #endif
         }
     }
+
+    #if DEBUG
+    @MainActor
+    func testDebugTraceIsVisibleBeforeClosingAfterConsecutiveRequestsAndRelaunch() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A fresh capture per launch, without redirecting stdout for other tests.
+        for launch in 1...2 {
+            let capture = directory.appendingPathComponent("launch-\(launch).log")
+            try Data().write(to: capture)
+            let output = try FileHandle(forWritingTo: capture)
+            defer { try? output.close() }
+            let cloud = RecordingCloud(correction: .failure(DeepSeekAssistant.Failure.relayTimeout))
+            let model = RestViewModel(store: store, cloud: cloud)
+            model.reviewOutput = output
+
+            // Read via a different handle while the writer is still open. Only
+            // analyze time varies independently of the model's captured metrics.
+            func recorded() throws -> String {
+                try String(contentsOf: capture, encoding: .utf8)
+                    .replacingOccurrences(of: #"stage=analyze ms=[0-9]+"#, with: "stage=analyze ms=*",
+                                          options: .regularExpression)
+            }
+            let start = "[Recess.timing] stage=send ms=0\n[Recess.timing] stage=analyze ms=*\n"
+            let id = try await prepareLoginCorrection(model)
+            let accepted = try XCTUnwrap(model.lastTerminalMs)
+            let first = start + "[Recess.ai] acceptedCard\n[Recess.timing] stage=terminal ms=\(accepted)\n"
+            XCTAssertEqual(try recorded(), first)
+
+            model.sendOnce(id)
+            try await settle(model)
+            let timeout = try XCTUnwrap(model.lastTerminalMs)
+            let second = start + "[Recess.ai] relayTimeout\n[Recess.timing] stage=terminal ms=\(timeout)\n"
+            XCTAssertEqual(try recorded(), first + second)
+            model.consentSheetDidClose()
+            model.localPlanBecameVisible()
+            let visible = try XCTUnwrap(model.lastVisibleMs)
+            let all = first + second + "[Recess.timing] stage=localVisible ms=\(visible)\n"
+            XCTAssertEqual(try recorded(), all)
+            try checkLoginRest(model)
+            XCTAssertEqual(try recorded(), all)
+        }
+    }
+    #endif
 
     @MainActor
     func testFallbackVisibilityIsRecordedOnceAfterDismissalAndNeverForAnOldRequest() async throws {
@@ -398,7 +450,7 @@ final class DeepSeekFlowTests: XCTestCase {
         model.editNote(note)
         try await submitDraft(model)
         XCTAssertEqual(model.conditions.minutes, 5)
-        XCTAssertTrue(model.differences.contains { $0.contains("保留手选") })
+        XCTAssertTrue(model.differences.contains("你提到了 3 分钟，本次按你选择的 5 分钟安排。"))
         let calls = await spy.calls
         XCTAssertEqual(calls.map(\.draft.minutes), [3, 5])
         for text in ["第 42 页图 3", "有 10 条", "回来听 3 分钟课程", "稍后想听 3 分钟课程引导",
@@ -1015,7 +1067,7 @@ final class DeepSeekFlowTests: XCTestCase {
             XCTAssertEqual(model.page, .confirm)
             let notice = try XCTUnwrap(model.previewNotice)
             XCTAssertFalse(notice.contains("Mac"))
-            if code != "relayTimeout" { XCTAssertTrue(notice.contains("返回卡已保留")) }
+            if code != "relayTimeout" { XCTAssertTrue(notice.contains("学习记录已保留")) }
             let calls = await spy.calls
             XCTAssertEqual(calls.count, 2)
             try checkLoginRest(model)
@@ -1083,7 +1135,7 @@ final class DeepSeekFlowTests: XCTestCase {
         let id = try await prepareLoginCorrection(retry)
         retry.sendOnce(id)
         try await settle(retry)
-        XCTAssertTrue(try XCTUnwrap(retry.previewNotice).contains("返回卡已保留"))
+        XCTAssertTrue(try XCTUnwrap(retry.previewNotice).contains("学习记录已保留"))
         retry.editCard(ReturnCard())
         XCTAssertNil(retry.previewNotice)
         retry.changeConditions()
@@ -1299,7 +1351,7 @@ final class DeepSeekFlowTests: XCTestCase {
         model.sendOnce(try XCTUnwrap(model.consent?.id))
         try await settle(model)
         let notice = try XCTUnwrap(model.previewNotice)
-        XCTAssertTrue(notice.contains("手动整理返回卡"))
+        XCTAssertTrue(notice.contains("手动记录学习进度"))
         XCTAssertFalse(notice.contains("Mac"))
         XCTAssertFalse(model.usingDeepSeek)
         model.refresh()

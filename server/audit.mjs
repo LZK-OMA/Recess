@@ -14,8 +14,14 @@ const standard = batches.flatMap((batch, i) =>
   [...(i % 2 ? 'FEDCBA' : 'ABCDEF')].map(sample => batch + '-' + sample));
 const tasks = standard.filter(id => !id.endsWith('-D'));
 const correctionIDs = batches.map(b => b + '-C-1M');
-const expectedPlan = { A: '原位静休', B: '原位静休', C: '附近走走', D: '原位静休',
-  E: '看向远处', F: '听引导放松', 'C-1M': '原地舒展' };
+// Replay older captures too. The exact recorded title must still appear
+// in the screenshot text, even when both names describe the same plan.
+const quietTitles = ['安静休息', '原位静休'];
+const expectedPlan = new Map([
+  ['A', quietTitles], ['B', quietTitles], ['D', quietTitles],
+  ['C', ['起身走走', '附近走走']], ['E', ['远眺放松', '看向远处']],
+  ['F', ['语音引导', '听引导放松']], ['C-1M', ['简单拉伸', '原地舒展']]
+]);
 
 // The UI capture joins split labels and removes spaces. Compare the entire
 // task clauses, not the paraphrases in the sample's design-stage "expected".
@@ -225,7 +231,7 @@ function audit(root) {
       id === row.batch + '-' + row.sample ? row : null;
   }
   function effective(row) {
-    if (!row?.adopted || row.semanticCorrect !== true || row.plan !== expectedPlan[row.sample] ||
+    if (!row?.adopted || row.semanticCorrect !== true || !expectedPlan.get(row.sample)?.includes(row.plan) ||
         !shot(row, 'result') || !visible(row.resultLines, row.plan) ||
         !shot(row, 'edit') || row.editOpened !== true) return false;
     if (row.group === 'c1m') return row.appCode === 'preservedManual' && shot(row, 'consent2') &&
@@ -271,7 +277,8 @@ function audit(root) {
     const size = count(plan.fixedAppAttempts, x => x.group === group);
     if (!size) continue;
     const rows = matched.filter(x => x.group === group && x.first === false && sameSample(x) &&
-      x.sample === (group === 'REP-E' ? 'E' : 'A') && (group.startsWith('REP-') ? x.need === '脑子累' : x.need == null));
+      x.sample === (group === 'REP-E' ? 'E' : 'A') &&
+      (group.startsWith('REP-') ? ['有点累', '脑子累'].includes(x.need) : x.need == null));
     diagnostics(group, rows, size);
     shared.push(...rows);
     planned += size;
@@ -279,7 +286,7 @@ function audit(root) {
   }
   diagnostics('A/E 同原话含对照', shared, planned);
 
-  const fallback = aligned.filter(x => !x.adopted && x.fallback === true && x.plan === '原位静休' &&
+  const fallback = aligned.filter(x => !x.adopted && x.fallback === true && quietTitles.includes(x.plan) &&
     shot(x, 'result') && visible(x.resultLines, x.plan) && visible(x.resultLines, x.note) &&
     (!x.manualCard || visible(x.resultLines, x.manualCard)));
   const ended = fallback.filter(x => shot(x, 'resting') && shot(x, 'end') && x.restingLines?.length &&

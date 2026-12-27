@@ -253,6 +253,31 @@ final class RestSessionTests: XCTestCase {
         XCTAssertFalse(session.extended)
     }
 
+    func testResultTracksTheLatestCountdownWithoutReplacingEarlyFinishHistory() throws {
+        var session = try XCTUnwrap(RestSession(draft: RestDraft(minutes: 1), plan: .quiet, now: start))
+        var natural = session
+        natural.finishEarly(at: natural.endAt)
+        XCTAssertEqual(try restored(natural).latestEndedEarly, false)
+
+        session.finishEarly(at: start.addingTimeInterval(10))
+        XCTAssertEqual(try restored(session).latestEndedEarly, true)
+        session.extend(at: session.endAt)
+        session = try restored(session)
+        session.finishEarly(at: session.endAt)
+        XCTAssertEqual(session.latestEndedEarly, false)
+        XCTAssertEqual(session.endedEarly, true)
+
+        session.extend(at: session.endAt)
+        session.finishEarly(at: session.endAt.addingTimeInterval(-10))
+        XCTAssertEqual(try restored(session).latestEndedEarly, true)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
+        old.removeValue(forKey: "extensionEndedEarly")
+        let legacy = try JSONDecoder().decode(RestSession.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertNil(legacy.latestEndedEarly)
+        XCTAssertEqual(legacy.endedEarly, true)
+        XCTAssertEqual(legacy.endAt, session.endAt)
+    }
+
     func testLatestChoiceAndNoteDeletionSurviveExtensions() throws {
         let draft = RestDraft(minutes: 3, note: "原话")
         var session = try XCTUnwrap(RestSession(draft: draft, plan: .timer, now: start))
@@ -290,6 +315,7 @@ final class RestSessionTests: XCTestCase {
         let session = try XCTUnwrap(archive.session)
         XCTAssertTrue(session.isValid)
         XCTAssertEqual(session.note, "旧留言")
+        XCTAssertNil(session.latestEndedEarly)
         XCTAssertEqual(session.need, .tired)
         XCTAssertFalse(session.allowsAmbientSound)
         XCTAssertEqual(session.remaining(at: Date(timeIntervalSinceReferenceDate: 699999990)), 10)

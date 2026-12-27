@@ -37,10 +37,14 @@ This is the NEW HOME SCREEN with one-tap rest plus intelligent recommendations. 
 
 ### 02 建议确认
 
+本次标题更新使用内置 ImageGen，输入为 `f257ed6` 中的同名参考图，编辑提示词如下。
+
+> 编辑图 1 的 Recess 手机界面，仅将插画下方的深绿色大标题替换为「给自己五分钟，休息一下」。沿用宋体、颜色、左边距和单行排版，字号略缩以完整容纳新标题。保持其他每个中文字、状态栏、图标、数字、插画、卡片、按钮、背景和整幅竖屏比例不变。原图是 852×1846 的完整界面，保留顶部和底部，不添加外框。
+
 参考图 [Image 1](../Recess-D-v1/02-recommendation.png)
 
 This is the NEW RECOMMENDATION CONFIRMATION page in a five minute session, a substantial layout redesign preserving this artwork. Status 9:41. Replace all old body content. Make room for a 3-step plan by condensing the painting into a shallow full-width vignette in the top 23% including status/nav. At top left a single back chevron and "修改需求". Same beloved small white bird, eyes gently closed sitting upright on books on the right, airy campus light to left. Do not repeat the old 3-minute header or old title.
-Below artwork, aligned left, a stately Songti headline "给自己五分钟，松一松" then smaller two-line context "电脑需要照看，就在座位上活动一下，再让眼睛离开屏幕。"
+Below artwork, aligned left, a stately Songti headline "给自己五分钟，休息一下" then smaller two-line context "电脑需要照看，就在座位上活动一下，再让眼睛离开屏幕。"
 Next one neatly aligned conditions row, with matching icons: stopwatch "5 分钟" | chair "不离座" | mute speaker "静音".
 Show the recommendation as a beautifully aligned compact THREE-STEP TIMELINE, no separate cards per step. One green line symbol per row, with a fine connecting vertical rule beside them, consistent duration column and action column:
 arm stretch icon   "1 分钟"    "轻轻活动肩膀和手腕"
